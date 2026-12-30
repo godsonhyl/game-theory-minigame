@@ -38,5 +38,8 @@ project.private.config.json
 # 小游戏开发者助手本地状态（登录态/面板缓存，本机私有）
 .weixin-minigame-helper/
 
+# WorkBuddy 项目工作日志与本地环境（本机私有）
+.workbuddy/
+
 # Claude Code 持久化定时任务（本机会话私有，不进版本库）
 .claude/scheduled_tasks.json
