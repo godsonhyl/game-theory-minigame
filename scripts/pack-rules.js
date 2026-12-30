@@ -31,7 +31,8 @@ module.exports = {
     'tests',
     'scripts',
     'prototype',
-    'migrations'
+    'migrations',
+    'cloudfunctions'
   ],
   EXCLUDE_PREFIX: ['test-'],
   SECRET_PATTERNS: [/\.key$/i, /\.pem$/i, /^private\./, /^\.wbapp_.*\.privacy\.json$/],

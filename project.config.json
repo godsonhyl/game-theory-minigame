@@ -4,6 +4,7 @@
   "projectname": "game-theory-minigame",
   "libVersion": "3.5.5",
   "miniprogramRoot": "./",
+  "cloudfunctionRoot": "cloudfunctions/",
   "setting": {
     "urlCheck": false,
     "es6": true,
@@ -27,6 +28,7 @@
       { "type": "folder", "value": "scripts" },
       { "type": "folder", "value": "prototype" },
       { "type": "folder", "value": "migrations" },
+      { "type": "folder", "value": "cloudfunctions" },
       { "type": "file", "value": "package.json" },
       { "type": "file", "value": "package-lock.json" },
       { "type": "file", "value": "pack.js" },

@@ -1,0 +1,9 @@
+{
+  "name": "pokerApi",
+  "version": "1.0.0",
+  "description": "概率与博弈小游戏云函数：登录、档案、房卡、战绩、好友房同步与复盘",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

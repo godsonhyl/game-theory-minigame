@@ -36,66 +36,51 @@ ok(projCfg.compileType === 'game', 'project.config.json compileType = game');
 ok(fs.existsSync(path.join(GAME_ROOT, 'game.js')), 'game.js 入口存在');
 console.log('compileType     :', projCfg.compileType, '| orientation:', gameJson.deviceOrientation);
 
-/* ---- 隐私清单 ---- */
-// ⚠️ 应用 ID 不能写死：云端应用会被整体替换（2026-10-17 远端就把公钥换过一次，
-// 换到的新应用尚未授权，真机登录报「小程序未授权给 WorkBuddy」）。写死时
-// 这条断言会一直去校验「已经不用的那个应用」的清单并永远通过——典型的测试盲区：
-// 客户端早就换了应用，测试还在绿。改为从 cloud.js 的 publishableKey 反解应用 ID。
-const cloudSrc = read('utils/cloud.js');
-const keyMatch = cloudSrc.match(/wbpk_([A-Za-z0-9]+)_/);
-const appId = keyMatch ? keyMatch[1] : '';
-ok(!!appId, 'cloud.js 的 publishableKey 可反解出应用 ID（实际 ' + (appId || '解析失败') + '）');
-// 平台按应用下发的真实清单（.wbapp_<appId>.privacy.json）被 .gitignore 排除（不进版本库），
-// 缺失属环境问题。但「代码调用 vs 声明」的比对不能随之漂移——clean checkout 上跳过
-// 会让断言数漂移、且漏报无人发现。故：仓库内放一份与真实清单同内容的基准夹具
-// tests/fixtures/privacy.json（进版本库），比对永远对着夹具跑；本机若存在按应用
-// 下发的真实清单，再提示与当前应用是否对应（环境提示，不参与断言数）。
-const FIXTURE_PRIV = path.join(__dirname, 'fixtures', 'privacy.json');
-const privFiles = fs.readdirSync(GAME_ROOT).filter(f => /^\.wbapp_[A-Za-z0-9]+\.privacy\.json$/.test(f));
-const curFile = appId ? '.wbapp_' + appId + '.privacy.json' : '';
-const staleFiles = privFiles.filter(f => f !== curFile);
-const localPrivPath = privFiles.indexOf(curFile) >= 0 ? path.join(GAME_ROOT, curFile) : '';
-console.log('当前应用        :', appId || '解析失败');
-console.log('本机隐私清单    :', localPrivPath || '未随应用下发（.gitignore 已排除，属正常）');
-if (staleFiles.length) {
-  console.log('[WARN] 存在非当前应用的隐私清单（疑似旧应用残留，可清理）：' + staleFiles.join(', '));
-}
-// 本机真实清单与夹具内容若有出入要及时同步夹具（以真实下发为准——同一应用
-// 平台重新下发时可能调整文案），但文案差异只告警：比对断言跑在夹具上保持稳定。
-if (localPrivPath) {
-  try {
-    const local = JSON.parse(fs.readFileSync(localPrivPath, 'utf8'));
-    const fixture = JSON.parse(fs.readFileSync(FIXTURE_PRIV, 'utf8'));
-    const lKeys = local.map(x => Object.keys(x)[0]).join(',');
-    const fKeys = fixture.map(x => Object.keys(x)[0]).join(',');
-    if (lKeys !== fKeys) {
-      console.log('[WARN] 本机清单声明项与 tests/fixtures/privacy.json 不一致，请同步夹具：本机=' + lKeys + ' 夹具=' + fKeys);
-    } else {
-      console.log('本机清单与夹具声明项一致（Clipboard/UserInfo）');
-    }
-  } catch (e) {
-    console.log('[WARN] 本机清单或夹具解析失败：' + e.message);
-  }
-}
-// 比对源：仓库夹具（永远存在）。
-const privPath = FIXTURE_PRIV;
-
-/* ---- 云客户端 ---- */
-console.log('-'.repeat(52));
-const cloudJs = read('utils/cloud.js');
-ok(has('utils/cloud.js', 'createMiniProgramWorkBuddyCloud'), '使用小程序专用工厂');
-ok(has('utils/cloud.js', 'endpoint:'), '初始化传入 endpoint');
-ok(has('utils/cloud.js', 'publishableKey:'), '初始化传入 publishableKey');
-ok(has('utils/cloud.js', 'createDiagnosticWx(wx)'), '注入诊断 wx');
-ok(!/[^i]\bcreateWorkBuddyCloud\s*\(/.test(cloudJs), '未混用 web 根入口工厂');
-// 剥离注释后再检查，避免把「不要手写 /.cloud/**」这类警示语误判为真实请求
+/* ---- 云开发（wx.cloud + 环境共享）配置 ---- */
+// 2026-12-30 起从 WorkBuddy 云服务切到微信云开发：
+// 小游戏账号不支持授权给第三方平台，WorkBuddy 云服务微信登录不可用；
+// 改为复用 horsewalk 小游戏（wx7c768ed9ccedf458）的云开发环境 condemned-mite-... 走环境共享。
 const stripComments = src => src
   .replace(/\/\*[\s\S]*?\*\//g, '')   // 块注释
   .replace(/(^|[^:])\/\/.*$/gm, '$1'); // 行注释（避免误伤 http://）
-ok(stripComments(cloudJs).indexOf('/.cloud/') < 0,
-  '未手写 /.cloud/** 请求（已排除注释）');
-ok(!/anonKey|Authorization\s*[:=]\s*['"]/.test(cloudJs), '未硬编码 anonKey 或 Authorization');
-console.log('云客户端        : 检查完毕');
+const cloudSrc = read('utils/cloud.js');
+const cloudStripped = stripComments(cloudSrc);
+const envMatch = cloudSrc.match(/resourceEnv:\s*'([^']+)'/);
+const resAppMatch = cloudSrc.match(/resourceAppid:\s*'([^']+)'/);
+const resourceEnv = envMatch ? envMatch[1] : '';
+const resourceAppid = resAppMatch ? resAppMatch[1] : '';
+ok(resourceAppid === 'wx7c768ed9ccedf458', 'cloud.js 使用环境共享资源方 AppID wx7c768ed9ccedf458（实际 ' + (resourceAppid || '解析失败') + '）');
+ok(resourceEnv === 'condemned-mite-d6g6tjeyc0bd428b2', 'cloud.js 使用共享环境 condemned-mite-d6g6tjeyc0bd428b2（实际 ' + (resourceEnv || '解析失败') + '）');
+ok(has('utils/cloud.js', 'wx.cloud.Cloud'), '通过 wx.cloud.Cloud 跨账号访问共享环境');
+ok(has('utils/cloud.js', "callFunction({ name: CLOUD_CONFIG.functionName"), '所有云端调用走云函数 pokerApi');
+ok(!/wbpk_|mp-api\.app\.workbuddy\.host|workbuddy-cloud-sdk/.test(cloudStripped), '不再依赖 WorkBuddy 云服务（wbapp / publishableKey / 内联 SDK）');
+ok(!/anonKey|Authorization\s*[:=]\s*['"]/.test(cloudStripped), '未硬编码 anonKey 或 Authorization');
+console.log('共享环境        :', resourceAppid, '->', resourceEnv || '解析失败');
+
+/* ---- 云函数工程 ---- */
+console.log('-'.repeat(52));
+const CF_ROOT = path.join(GAME_ROOT, 'cloudfunctions');
+const apiFnPath = path.join(CF_ROOT, 'pokerApi', 'index.js');
+const authFnPath = path.join(CF_ROOT, 'cloudbase_auth', 'index.js');
+ok(projCfg.cloudfunctionRoot === 'cloudfunctions/', 'project.config.json 声明 cloudfunctionRoot = cloudfunctions/');
+ok(fs.existsSync(apiFnPath), '云函数 pokerApi 存在');
+ok(fs.existsSync(authFnPath), '云函数 cloudbase_auth 存在（环境共享鉴权必需）');
+ok(fs.existsSync(path.join(CF_ROOT, 'pokerApi', 'package.json')), 'pokerApi/package.json 存在（声明 wx-server-sdk 依赖）');
+const authFnSrc = fs.existsSync(authFnPath) ? fs.readFileSync(authFnPath, 'utf8') : '';
+ok(authFnSrc.indexOf("'wxab8e179de884e6b6'") >= 0 && authFnSrc.indexOf('errCode') >= 0,
+  'cloudbase_auth 只放行调用方 wxab8e179de884e6b6 并返回 errCode 协议');
+const apiFnSrc = fs.existsSync(apiFnPath) ? fs.readFileSync(apiFnPath, 'utf8') : '';
+const RPC_NAMES = ['poker_consume_room_card', 'poker_claim_daily', 'poker_claim_hands', 'poker_record_hand',
+  'poker_create_room', 'poker_close_room', 'poker_list_my_rooms', 'poker_save_hand_replay',
+  'poker_list_room_replays', 'poker_purge_room'];
+RPC_NAMES.forEach(n => ok(apiFnSrc.indexOf("'" + n + "'") >= 0, '云函数实现 rpc：' + n));
+ok(apiFnSrc.indexOf('FROM_OPENID') >= 0, '云函数在环境共享下取 FROM_OPENID 作为用户身份');
+ok(/ALLOWED_APPIDS/.test(apiFnSrc), '云函数校验调用方 AppID 白名单');
+console.log('云函数          : pokerApi + cloudbase_auth 检查完毕');
+
+/* ---- 隐私清单（比对源：仓库夹具） ---- */
+const FIXTURE_PRIV = path.join(__dirname, 'fixtures', 'privacy.json');
+const privPath = FIXTURE_PRIV;
 
 /* ---- 登录 ---- */
 const authJs = read('utils/auth.js');
