@@ -1,0 +1,48 @@
+{
+  "miniprogramRoot": "miniprogram/",
+  "compileType": "miniprogram",
+  "appid": "wxf69fc1a7350e6dc1",
+  "projectname": "game-theory-demo",
+  "libVersion": "3.5.5",
+
+  "setting": {
+    "urlCheck": false,
+    "es6": true,
+    "enhance": true,
+    "postcss": true,
+    "minified": true,
+    "minifyWXSS": true,
+    "minifyWXML": true,
+    "showShadowRootInWxmlPanel": true,
+    "useCompilerPlugins": false,
+    "ignoreUploadUnusedFiles": true,
+    "packNpmManually": false,
+    "packNpmRelationList": [],
+    "coverView": true,
+    "lazyloadPlaceholderEnable": false,
+    "useStaticServer": false,
+    "checkInvalidKey": true,
+    "disableUseStrict": false,
+    "condition": true
+  },
+
+  "packOptions": {
+    "ignore": [
+      { "type": "file", "value": "package.json" },
+      { "type": "file", "value": "package-lock.json" },
+      { "type": "folder", "value": "node_modules" },
+      { "type": "folder", "value": "dist" }
+    ],
+    "include": []
+  },
+
+  "condition": {
+    "miniprogram": {
+      "list": [
+        { "name": "首页", "pathName": "pages/index/index", "query": "", "scene": null },
+        { "name": "牌桌（AI 对战）", "pathName": "pages/table/table", "query": "mode=ai", "scene": null },
+        { "name": "我的战绩", "pathName": "pages/profile/profile", "query": "", "scene": null }
+      ]
+    }
+  }
+}

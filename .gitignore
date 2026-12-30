@@ -1,0 +1,39 @@
+# ⚠️ 敏感文件与密钥不得提交到版本库
+
+# 微信小程序上传密钥（等同密码）
+private.*.key
+*.key
+
+# 本地配置（含 AppID 等本机特定配置，可按需保留）
+# project.private.config.json
+
+# 依赖
+node_modules/
+
+# 打包产物
+dist/
+preview/
+
+# 视觉回归的临时渲染产物（每次 npm run visual 重新生成，5MB+ 不该进库）
+# ⚠️ baseline/ 相反——基线图必须进版本库，否则别人第一次跑没有比对基准
+scripts/visual/out/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+npm-debug.log*
+
+# 本机特定配置（AppID / 本地路径），不进版本库
+project.private.config.json
+.claude/worktrees/
+
+# 云平台下发的应用隐私清单（内部交接文件，随应用 ID 变化，不进版本库）
+miniprogram/.wbapp_*.privacy.json
+
+# Claude Code 持久化定时任务（本机会话私有，不进版本库）
+.claude/scheduled_tasks.json
