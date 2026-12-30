@@ -10,6 +10,7 @@ const W = require('../ui/widgets');
 const { auth } = require('../../logic/utils/auth');
 const chartStats = require('../../logic/utils/chart-stats');
 const sngStore = require('../../logic/utils/sng-store');
+const highlightStore = require('../../logic/utils/highlight-store');
 
 const C = theme.color;
 
@@ -109,6 +110,14 @@ class ProfileScene extends Scene {
         size: theme.font.xs, color: C.gold, align: 'right'
       });
     }
+    // 高光徽章：本地 highlight-store 的条数（单条记录派生，天然一致），点开可回放
+    const hls = highlightStore.listAll();
+    if (hls.length) {
+      W.text(g, '★ 高光 ' + hls.length + ' 条', 700, 260, {
+        size: theme.font.xs, color: C.gold, align: 'right'
+      });
+      hit.addHit(612, 248, 100, 20, () => this._openHighlights(hls), { tag: 'highlights' });
+    }
     if (!rows.length) {
       W.text(g, this.loading ? '加载中…' : '还没有对局记录，去 AI 对战打一手吧',
         324, 296, { size: theme.font.sm, color: C.dim });
@@ -128,6 +137,21 @@ class ProfileScene extends Scene {
         });
       });
     }
+  }
+
+  /** 高光列表：点一条直接进复盘页看那一手（不依赖 replay 缓存，高光自带 events） */
+  _openHighlights(list) {
+    const recent = list.slice(-5).reverse();
+    const labels = recent.map(r => {
+      const d = new Date(r.date || Date.now());
+      return highlightStore.summarize(r, r.type) + ' · 第 ' + r.handNo + ' 手 · ' +
+        (d.getMonth() + 1) + '/' + d.getDate();
+    });
+    this.router.actionSheet(labels).then(idx => {
+      if (idx < 0 || !recent[idx]) return;
+      const { ReplayScene } = require('./replay');
+      this.router.push(ReplayScene, { record: recent[idx] });
+    });
   }
 
   async _claim() {

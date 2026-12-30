@@ -32,7 +32,12 @@ module.exports = {
     'scripts',
     'prototype',
     'migrations',
-    'cloudfunctions'
+    'cloudfunctions',
+    // 工具的工作目录：微信开发者工具（minigame helper）与本地 agent 的会话缓存。
+    // 这些目录含运行时被锁定的文件（helper 的 service.owner 常驻打开），既不该进包，
+    // 也会让 pack.js 读文件直接 EBUSY 失败。
+    '.weixin-minigame-helper',
+    '.workbuddy'
   ],
   EXCLUDE_PREFIX: ['test-'],
   SECRET_PATTERNS: [/\.key$/i, /\.pem$/i, /^private\./, /^\.wbapp_.*\.privacy\.json$/],

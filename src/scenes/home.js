@@ -8,9 +8,9 @@ const { Scene } = require('../runtime/scene');
 const theme = require('../runtime/theme');
 const W = require('../ui/widgets');
 const { auth } = require('../../logic/utils/auth');
-const { settings } = require('../../logic/utils/settings');
 const { puzzleForDate } = require('../../logic/utils/puzzles');
 const replayStore = require('../../logic/utils/replay-store');
+const progressStore = require('../../logic/utils/progress-store');
 
 const C = theme.color;
 
@@ -59,6 +59,17 @@ class HomeScene extends Scene {
     this.router.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 6 });
   }
 
+  /** 继续上次未完的本地牌局（进度存档见 logic/utils/progress-store.js） */
+  _resume(prog) {
+    const { TableScene } = require('./table');
+    this.router.push(TableScene, {
+      mode: prog.mode || 'ai',
+      level: prog.level || 'advanced',
+      max: prog.max || prog.seatCount || 6,
+      restore: prog
+    });
+  }
+
   _sng() {
     const { TableScene } = require('./table');
     this.router.push(TableScene, { mode: 'sng' });
@@ -66,12 +77,19 @@ class HomeScene extends Scene {
 
   async _createRoom() {
     if (!this._ensureLogin()) return;
-    const idx = await this.router.actionSheet(['4 人桌', '6 人桌', '8 人桌', '9 人桌']);
-    if (idx < 0) return;
-    const maxPlayers = [4, 6, 8, 9][idx];
+    // 两步建桌：先人数（2~9，服务端 rpc 会按桌型钳取），再时长档。
+    // 旧版只有一个固定 6 人桌，好友多了坐不下、想打短局也没法设时限。
+    const sizes = [2, 4, 6, 8, 9];
+    const si = await this.router.actionSheet(sizes.map(n => n + ' 人桌'));
+    if (si < 0) return;
+    const maxPlayers = sizes[si];
+    const durs = [0, 30, 60, 90];
+    const di = await this.router.actionSheet(['不限时', '30 分钟', '60 分钟', '90 分钟']);
+    if (di < 0) return;
+    const durationMin = durs[di];
     this.router.showLoading('建房中');
     try {
-      const room = await auth.createRoom('friend', maxPlayers, 0);
+      const room = await auth.createRoom('friend', maxPlayers, durationMin);
       this.router.hideLoading();
       if (this.router.app.globalData.profile && room.roomCards != null) {
         this.router.app.globalData.profile.room_cards = room.roomCards;
@@ -126,9 +144,8 @@ class HomeScene extends Scene {
   }
 
   async _settings() {
-    const soundOn = settings.get('soundOn') !== false;
     const idx = await this.router.actionSheet([
-      '修改昵称', '领取每日房卡', '音效：' + (soundOn ? '开' : '关'), '合规说明'
+      '修改昵称', '领取每日房卡', '牌桌设置', '合规说明'
     ]);
     if (idx === 0) {
       if (!this._ensureLogin()) return;
@@ -150,8 +167,8 @@ class HomeScene extends Scene {
         this.router.toast('领取失败：' + (e && e.message ? e.message : '请重试'));
       }
     } else if (idx === 2) {
-      settings.set('soundOn', !soundOn);
-      this.router.toast('音效已' + (soundOn ? '关闭' : '开启'));
+      const { openTableSettings } = require('../ui/settings-sheet');
+      openTableSettings(this.router);
     } else if (idx === 3) {
       await this.router.confirm('合规说明',
         '本产品为概率与博弈教学演练，练习模式不提供实时行动建议，不涉及任何充值、房卡买卖或货币化。',
@@ -194,9 +211,15 @@ class HomeScene extends Scene {
     });
 
     W.divider(g, 32, 156, 288);
+    // 「快速开局」的位置留给「继续牌局」（有未打完的本地进度时）——
+    // 不新增第 7 个按钮（左栏 166+6*39=400 已顶到面板底边），而是复用这一格：
+    // 有进度 = 继续上次的筹码与手数，无进度 = 一键入桌。
+    const prog = progressStore.load();
     const buttons = [
       { label: 'AI 对战', sub: '选择难度 · 边池 / 牌力分析', variant: 'primary', act: () => this._aiMode() },
-      { label: '快速开局', sub: '一键入桌，立即开打', variant: 'gold', act: () => this._quickStart() },
+      prog
+        ? { label: '继续牌局', sub: progressStore.summary(prog), variant: 'gold', act: () => this._resume(prog) }
+        : { label: '快速开局', sub: '一键入桌，立即开打', variant: 'gold', act: () => this._quickStart() },
       { label: 'SNG 淘汰赛', sub: '固定筹码 · 涨盲 · 争冠', variant: 'ghost', act: () => this._sng() },
       { label: '每日一题', sub: '静态局面胜率与赔率练习', variant: 'ghost', act: () => {
         const { PuzzleScene } = require('./puzzle');

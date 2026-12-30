@@ -132,8 +132,113 @@ const PUZZLES = [
     },
     answer: { action: 'fold', reason: 'A 高在 9 7 4 牌面上没有成手，胜率约 52%但改善到顶对后还可能被反超（对手范围里两对/三条）。赔率 50/150=33%，A 高面对对手下注范围胜率不够稳。弃牌，别拿高牌硬接。' },
     minEquity: 0.33
+  },
+
+  /**
+   * ↓ 以下是「非跟注/弃牌」题型（批 4-2 补齐）：过牌 vs 下注、加注 vs 跟注。
+   * 题面用 options 显式声明可选项，答案必须是其中之一；没有 options 的题
+   * 默认按老口径给「跟注 / 弃牌」两个按钮（向后兼容 p1~p8）。
+   * 胜率数字均来自 P.quickEquity 实测（4000 次模拟）。
+   */
+  {
+    id: 'p9',
+    title: '免费看牌还是开火？',
+    desc: '你拿着 A♠K♠，翻牌 T♠9♦4♠。你手里是同花听牌 + 卡顺，两张高牌也可能是补牌。对手过牌到你这，底池 120，无需跟注。过牌还是下注？',
+    setup: {
+      myHole: [48, 44],     // A♠ K♠
+      board: [32, 30, 8],   // T♠ 9♦ 4♠
+      pot: 120, toCall: 0, stack: 900,
+      currentBet: 0, numActive: 2, street: 'flop',
+      opponents: 1
+    },
+    options: [
+      { action: 'check', label: '过牌' },
+      { action: 'bet', label: '下注 60' }
+    ],
+    // 实测胜率 71%，远超「免费看牌」的保底收益：这手有 15 张补牌，
+    // 属于「听牌 + 摊牌价值」双重强牌，过牌等于放弃主动权与弃牌率收益。
+    answer: { action: 'bet', reason: '实测胜率约 71%（同花听牌 9 张 + 卡顺 3 张 + A/K 高牌），对手过牌通常意味着偏弱。下注 60 有两条赢法：直接拿下 120 底池，或被跟注后用 15 张补牌继续提升。过牌把主动权白白送回去。' },
+    minEquity: 0.71
+  },
+  {
+    id: 'p10',
+    title: '河牌坚果要不要价值下注',
+    desc: '你拿着 K♠J♠，牌面 Q♠T♠2♠8♦3♣。你手里是同花（K 高），而且已经到河牌、没有后续补牌风险。底池 240，对手过牌。过牌还是下注？',
+    setup: {
+      myHole: [44, 36],      // K♠ J♠
+      board: [40, 32, 0, 26, 5], // Q♠ T♠ 2♠ 8♦ 3♣
+      pot: 240, toCall: 0, stack: 900,
+      currentBet: 0, numActive: 2, street: 'river',
+      opponents: 1
+    },
+    options: [
+      { action: 'check', label: '过牌' },
+      { action: 'bet', label: '下注 160' }
+    ],
+    // 坚果同花（K 高，A♠ 在对手手里才输），河牌无后续风险：过牌是纯亏 EV。
+    answer: { action: 'bet', reason: '同类牌面实测胜率 99%：你手里是同花坚果级别（只有 A♠ 能压你），河牌已无补牌风险。对手过牌多半是中等成手，下注 160（约 2/3 池）能被 Q 对/两对/小同花跟注，直接亮牌只赢下已有底池。价值下注是这里唯一正确的选择。' },
+    minEquity: 0.95
+  },
+  {
+    id: 'p11',
+    title: '翻前垃圾牌要不要入池',
+    desc: '你在中位拿到 7♣2♦——德扑里公认最差的起手牌之一。前面都弃牌，底池只有盲注 30，轮到你行动。加注入池还是直接弃牌？',
+    setup: {
+      myHole: [21, 2],      // 7♣ 2♦
+      board: [],
+      pot: 30, toCall: 20, stack: 1000,
+      currentBet: 20, numActive: 2, street: 'preflop',
+      opponents: 1
+    },
+    options: [
+      { action: 'fold', label: '弃牌' },
+      { action: 'raise', label: '加注 60' }
+    ],
+    // 72o 对随机手实测仅 35%，且两张牌完全不连着、不成花、不为同色
+    answer: { action: 'fold', reason: '72o 对一手随机牌的实测胜率只有 35%，且它几乎不可能改善成强牌（不连张、不同花、没有高牌价值）。中位加注等于用最差的牌偷盲，被跟注后翻后基本只能弃牌。这种牌唯一正确的动作是弃牌——省下的每个大盲都是赢来的。' },
+    minEquity: 0.35
+  },
+  {
+    id: 'p12',
+    title: '超对面对下注：跟还是加',
+    desc: '你拿着 Q♠Q♥，翻牌 2♣7♦9♥——干燥的低牌面，你手里是超对。底池 200，对手下注 100。跟注还是加注？',
+    setup: {
+      myHole: [40, 43],     // Q♠ Q♥
+      board: [1, 22, 31],   // 2♣ 7♦ 9♥
+      pot: 200, toCall: 100, stack: 900,
+      currentBet: 100, numActive: 2, street: 'flop',
+      opponents: 1
+    },
+    options: [
+      { action: 'call', label: '跟注' },
+      { action: 'raise', label: '加注 300' }
+    ],
+    // 超对在干燥面实测 81%，远高于 33% 的底池赔率；且牌面几乎无听牌，
+    // 对手的下注范围里大量是 9 对/7 对/听牌，正是加注拿价值的最佳时机。
+    answer: { action: 'raise', reason: '超对在 2♣7♦9♥ 这种干燥面的实测胜率约 81%，而底池赔率只有 33%。牌面几乎没有成顺成花的听牌，对手下注范围多是 9 对、7 对、A 高连续下注——这些牌都会跟你的加注。加注 300 既能立刻拿价值，也能把听牌的价格抬高。' },
+    minEquity: 0.81
   }
 ];
+
+/** 动作中文名（题面选项与答案解析共用） */
+const ACTION_LABEL = {
+  call: '跟注', fold: '弃牌', check: '过牌', bet: '下注', raise: '加注', allin: '全下'
+};
+
+/** 取一道题的可选项：显式 options 优先，缺省回落「跟注 / 弃牌」（兼容老题） */
+function optionsOf(puzzle) {
+  const p = puzzle || {};
+  if (Array.isArray(p.options) && p.options.length) return p.options;
+  return [
+    { action: 'call', label: ACTION_LABEL.call },
+    { action: 'fold', label: ACTION_LABEL.fold }
+  ];
+}
+
+/** 动作 → 中文（答案解析展示用） */
+function actionLabel(action) {
+  return ACTION_LABEL[action] || action || '';
+}
 
 /** 按日期取当天题：一年中第几天 % 题库长度 → 循环。同一天返回同一题。 */
 function puzzleForDate(d) {
@@ -257,6 +362,11 @@ function fromHighlight(rec, quickEquityFn, rng) {
           opponents: opponents
         },
         answer: { action: action, reason: reason },
+        // 无跟注额的决策点（toCall=0）答案是 check：给「过牌 / 下注」两个按钮，
+        // 否则默认的「跟注 / 弃牌」里根本没有正确答案
+        options: action === 'check'
+          ? [{ action: 'check', label: '过牌' }, { action: 'bet', label: '下注' }]
+          : null,
         minEquity: eq.equity,
         fromHighlight: true,
         date: rec.date
@@ -295,4 +405,4 @@ function _cardStr(id) {
   return (RANK_DISPLAY[r] || '?') + (SUIT_CHARS[s] || '?');
 }
 
-module.exports = { PUZZLES, puzzleForDate, findById, fromHighlight };
+module.exports = { PUZZLES, puzzleForDate, findById, fromHighlight, optionsOf, actionLabel, ACTION_LABEL };

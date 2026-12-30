@@ -9,6 +9,10 @@ const { roundRectPath } = require('../runtime/scene');
 
 const SUIT_GLYPH = { s: '♠', c: '♣', d: '♦', h: '♥' };
 const SUIT_RED = { d: true, h: true };
+/** 四色牌（settings.fourColor）：黑桃黑 / 红桃红 / 梅花绿 / 方块蓝，读牌更快 */
+const SUIT_FOUR = { s: '#1c2421', h: '#c8443f', d: '#2f6fb0', c: '#1f7a4d' };
+let fourColor = false;
+function setFourColor(v) { fourColor = !!v; }
 
 function beginFrame(input) {
   input.resetHits();
@@ -159,7 +163,8 @@ function card(g, x, y, w, h, code, o) {
     const rank = code[0] === 'T' ? '10' : code[0];
     const suit = code[1];
     const glyph = SUIT_GLYPH[suit] || '';
-    const color = SUIT_RED[suit] ? c.red : '#1c2421';
+    const color = fourColor ? (SUIT_FOUR[suit] || '#1c2421')
+      : (SUIT_RED[suit] ? c.red : '#1c2421');
     const big = Math.round(h * 0.44);
     text(g, rank, x + 4, y + big * 0.55 + 2, { color, size: Math.max(9, Math.round(w * 0.42)), weight: '700' });
     text(g, glyph, x + w - 4, y + h - big * 0.45 - 2, {
@@ -229,10 +234,19 @@ function topBar(g, input, title, o) {
       fontSize: theme.font.sm, variant: 'gold', onClick: opt.onRight
     });
   }
+  // 右上辅助按钮（排在主按钮左侧）：牌桌上的「聊」这类次要入口
+  (opt.extras || []).forEach((e, i) => {
+    const w = e.w || 56;
+    const x = theme.DESIGN_W - 96 - (i + 1) * (w + 6);
+    button(g, input, {
+      x, y: 8, w, h: 30, label: e.label, fontSize: theme.font.sm,
+      variant: e.variant || 'ghost', onClick: e.onClick
+    });
+  });
   g.restore();
 }
 
 module.exports = {
   beginFrame, roundRect, text, wrapText, button, panel, divider,
-  pill, card, avatar, chip, topBar, SUIT_GLYPH, SUIT_RED
+  pill, card, avatar, chip, topBar, setFourColor, SUIT_GLYPH, SUIT_RED
 };

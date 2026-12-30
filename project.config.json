@@ -29,6 +29,8 @@
       { "type": "folder", "value": "prototype" },
       { "type": "folder", "value": "migrations" },
       { "type": "folder", "value": "cloudfunctions" },
+      { "type": "folder", "value": ".weixin-minigame-helper" },
+      { "type": "folder", "value": ".workbuddy" },
       { "type": "file", "value": "package.json" },
       { "type": "file", "value": "package-lock.json" },
       { "type": "file", "value": "pack.js" },

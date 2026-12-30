@@ -1654,6 +1654,10 @@
           hands: 0, net: 0
         };
       });
+      // 座位重映射后按本地座位号升序排列：渲染层既用数组下标也断言「我=0 号位」，
+      // 若保持房主端的数组顺序，镜像端底部座位会显示成房主（并把房主底牌当自己
+      // 的明牌画出），而真正的我落在环上其它位置只剩牌背（2026-12-30 修复）。
+      game.players.sort((a, b) => a.seat - b.seat);
       game.board = (snap.boardCodes || []).map(codeToCard).filter(c => c >= 0);
       game.street = snap.street || STREET.PREFLOP;
       game.currentBet = snap.currentBet || 0;

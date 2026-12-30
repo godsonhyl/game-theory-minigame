@@ -201,9 +201,13 @@ const PRESETS = {
 
 /**
  * 播放一个音效。任何情况下都不抛错：
- * 没有 WebAudio 能力 / 合成异常 → 静默跳过。
+ * 没有 WebAudio 能力 / 合成异常 / 用户关闭音效 → 静默跳过。
  */
 function play(name) {
+  // 音效开关（settings.sound）此前只在 UI 上翻按钮、无人消费，等于开关无效。
+  // 收口在这里：所有 sound 走同一个出口，避免各处各自判断漏掉。
+  const { settings } = require('./settings');
+  if (settings.get().sound === false) return;
   const c = ensureCtx();
   if (!c) return;
   const fn = PRESETS[name];

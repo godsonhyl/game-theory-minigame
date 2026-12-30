@@ -8,13 +8,16 @@ const { Scene } = require('../runtime/scene');
 const theme = require('../runtime/theme');
 const W = require('../ui/widgets');
 const P = require('../../logic/core/poker-core.js');
-const { PUZZLES, puzzleForDate } = require('../../logic/utils/puzzles');
+const { PUZZLES, puzzleForDate, optionsOf, actionLabel } = require('../../logic/utils/puzzles');
+const { settings } = require('../../logic/utils/settings');
 
 const C = theme.color;
 
 class PuzzleScene extends Scene {
   onEnter(params) {
     super.onEnter(params);
+    // 题面同样遵循四色牌设置，否则同花/同点数在黑白牌里难分辨
+    W.setFourColor(settings.get().fourColor !== false);
     this.puzzle = params.puzzle || puzzleForDate() || PUZZLES[0];
     this.index = Math.max(0, PUZZLES.findIndex(p => p.id === this.puzzle.id));
     this.choice = null;
@@ -24,7 +27,10 @@ class PuzzleScene extends Scene {
   _computeEquity() {
     try {
       const s = this.puzzle.setup;
-      return P.quickEquity(s.myHole, s.board, s.opponents || 1, 400);
+      // quickEquity 返回 { equity, winRate, iters, ms } 而不是裸数字——
+      // 早期版本直接把对象当小数参与 `* 100`，导致题面胜率显示成 NaN%。
+      const r = P.quickEquity(s.myHole, s.board, s.opponents || 1, 400);
+      return (r && typeof r.equity === 'number') ? r.equity : 0;
     } catch (e) {
       return 0;
     }
@@ -61,11 +67,16 @@ class PuzzleScene extends Scene {
     board.forEach((code, i) => W.card(g, 168 + i * 50, 208, 42, 58, code));
 
     W.panel(g, 456, 200, 422, 66, { fill: C.panelLight });
-    W.text(g, `底池 ${s.pot}  ·  需跟注 ${s.toCall}`, 474, 222, { size: theme.font.md, weight: '600' });
-    W.text(g, `蒙特卡洛胜率 ≈ ${equityPct}%   /   底池赔率 ≈ ${Math.round(potOdds * 100)}%`,
+    W.text(g, s.toCall > 0 ? `底池 ${s.pot}  ·  需跟注 ${s.toCall}` : `底池 ${s.pot}  ·  无需跟注`,
+      474, 222, { size: theme.font.md, weight: '600' });
+    W.text(g, s.toCall > 0
+      ? `蒙特卡洛胜率 ≈ ${equityPct}%   /   底池赔率 ≈ ${Math.round(potOdds * 100)}%`
+      : `蒙特卡洛胜率 ≈ ${equityPct}%   /   免费看牌，无赔率压力`,
       474, 248, { size: theme.font.sm, color: equityPct >= Math.round(potOdds * 100) ? C.green : C.red });
 
     // 选择
+    // 题型不只「跟/弃」：过牌 vs 下注、跟注 vs 加注 都靠 puzzle.options 声明，
+    // 老题没有 options 时回落两按钮（puzzles.optionsOf）。
     W.text(g, '你的判断是？', 48, 294, { size: theme.font.md, weight: '600', color: C.gold });
     W.button(g, hit, {
       x: 160, y: 282, w: 140, h: 38, label: '跟注', variant: 'green',
@@ -75,12 +86,21 @@ class PuzzleScene extends Scene {
       x: 316, y: 282, w: 140, h: 38, label: '弃牌', variant: 'danger',
       onClick: () => { if (!this.choice) this.choice = 'fold'; }
     });
+    const opts = optionsOf(p);
+    const bw = opts.length > 2 ? 120 : 140;
+    opts.forEach((o, i) => {
+      W.button(g, hit, {
+        x: 160 + i * (bw + 12), y: 282, w: bw, h: 38, label: o.label,
+        variant: i === 0 ? 'green' : 'gold',
+        onClick: () => { if (!this.choice) this.choice = o.action; }
+      });
+    });
 
     if (this.choice) {
       W.panel(g, 480, 282, 398, 104, {
         fill: 'rgba(8,20,16,0.95)', stroke: correct ? C.green : C.red
       });
-      W.text(g, (correct ? '判断正确！' : '再看一眼：') + (p.answer.action === 'call' ? '推荐跟注' : '推荐弃牌'),
+      W.text(g, (correct ? '判断正确！' : '再看一眼：') + '推荐' + actionLabel(p.answer.action),
         496, 302, { size: theme.font.md, weight: '700', color: correct ? C.green : C.red });
       W.wrapText(g, p.answer.reason, 496, 326, 366, 18,
         { size: theme.font.xs, color: C.text, maxLines: 3 });

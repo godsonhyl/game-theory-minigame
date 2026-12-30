@@ -36,6 +36,9 @@
 4. **小游戏无 DOM input**：昵称 / 房号 / 自定义加注额通过 `wx.showModal({ editable: true })` 输入（`env.prompt`）。隐私声明据此收紧为仅 `Clipboard`（见 `tests/fixtures/privacy.json`）。
 5. **好友房同步**：`TableScene` 复用 `logic/utils/room-sync.js` 的轮询模型。房主即房间 owner（`myRoomSeat=0`），按 `rowSeat` 直接映射引擎座位，并把云端在线真人行同步到 `isHuman`（决定 snapshot 底牌下发与 AI 调度跳过）；好友自选空位、镜像 `loadSnapshot`、动作经 `pushAction` 上行。
 6. **合规红线不变**：`advise()` 仅练习模式；产品内无充值、无房卡买卖；棋牌版号 / ICP 为上架前置条件（见 README §0）。
+7. **好友端也是可操作端**：`remoteMode` 只表示"非权威端"，不等于"只读"。镜像端轮到自己时照常渲染行动栏，动作经 `roomSync.pushAction` 上行、由房主 `_act` 应用；上行期间 `pendingAct` 锁按钮（房主消化或 6s 超时解锁），避免重复提交。房主广播的 state 里带 `legal`（当前行动者合法性），镜像端经 `loadSnapshot` 存到 `game.remoteLegal`，`TableScene._legal()` 优先用它——镜像自己算不出"短全下封锁加注权"这类细节。
+8. **设置五项必须走 `settings.js`**：`fourColor / sound / vibrate / animation / aiUnlimited`，UI 入口是 `src/ui/settings-sheet.js`（牌桌顶栏「设置」与首页「牌桌设置」共用）。音效开关由 `sfx.play()` 统一读取，不要在调用点各自判断；历史遗留的 `soundOn` 键已废弃。
+9. **教学层只服务练习模式**：教练建议（`P.advise(..., { practiceMode: true })` + `advisor`）在 `mode !== 'ai'` 或 `remoteMode` 时一律返回 null，与引擎侧 `practiceMode` 闸门构成双保险；对手读数卡吃 `logic/utils/opponent-stats.js`（本桌滚动统计，VPIP 一手只计一次、盲注与过牌不计），好友房同样可用（只是给的是真人数据）。长按判定在 `InputManager.onTouchEnd` 里按按住时长完成，没有定时器。
 
 ## 常用命令
 

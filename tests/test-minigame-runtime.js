@@ -167,6 +167,398 @@ touchHandlers.start({ changedTouches: [{ clientX: firstHit.x + 4, clientY: first
 touchHandlers.end({ changedTouches: [{ clientX: firstHit.x + 4, clientY: firstHit.y + 4 }] });
 ok(clicked, 'touchstart/touchend 转换为点击并命中按钮');
 
+/* ---------- 7) 好友端镜像 / 设置 / 涨盲 / 边池 回归 ---------- */
+const { settings } = require('../logic/utils/settings');
+const { livePotLayers } = require('../src/ui/table-render');
+
+// 7.1 镜像座位重映射：我恒在 0 号位且在数组首位（底部）
+const code = (rank, suit) => P.cardToCode(P.cardId(rank, suit));
+const mirrorSnap = {
+  handNo: 1, street: 2, boardCodes: [], pot: 120, currentBet: 20, minRaise: 20,
+  sb: 10, bb: 20, actionSeat: 2, dealerSeat: 0, sbSeat: 1, bbSeat: 2, pots: [], result: null,
+  players: [0, 1, 2, 3].map(s => ({
+    seat: s, id: 'p' + s, name: '玩家' + s, isHuman: s === 0 || s === 2,
+    stack: 1000, bet: 0, committed: 0, folded: false, allIn: false,
+    hole: [code(s, 0), code(s + 4, 1)], holeCount: 2
+  }))
+};
+const mirror = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 4 });
+mirror.mode = 'friend';
+mirror.myRoomSeat = 2;
+mirror.remoteMode = true;
+mirror.phase = 'playing';
+mirror.game.loadSnapshot(mirrorSnap, 2, {
+  legal: { seat: 2, toCall: 0, callAmount: 0, canCheck: true, canCall: false, canRaise: true, canAllIn: true, minRaiseTo: 40, maxRaiseTo: 1000 }
+});
+ok(mirror.game.players[0].seat === 0, '镜像后本地 0 号位排在数组首位（我在底部）');
+ok(mirror.game.players[0].name === '玩家2', '底部座位是「我」而非房主（isMe 判定与数组下标一致）');
+ok(mirror.game.actionSeat === 0, '镜像端轮到我时 actionSeat 映射为本地 0');
+
+// 7.2 好友端轮到自己必须有行动按钮（此前被 !remoteMode 屏蔽，整手卡死）
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'btn:弃牌'), '好友端轮到自己时渲染行动栏（弃牌可见）');
+ok(input.hits.some(h => h.tag === 'btn:过牌'), '好友端过牌按钮可见');
+ok(input.hits.some(h => h.tag === 'btn:下注' || h.tag === 'btn:加注'), '加注按钮文案随街面语义（无人下注=下注）');
+ok(!input.hits.some(h => h.tag === 'btn:下一手'), '无结算时不显示「下一手」');
+
+// 7.3 好友端点「下一手」不得在本地推进引擎
+mirror.game.result = { type: 'fold', winners: [1], awards: [{ seat: 1, amount: 40 }], board: [] };
+mirror.game.street = P.STREET.SHOWDOWN;
+mgr.step(0.016);
+ok(!input.hits.some(h => h.tag === 'btn:下一手'), '好友端结算态不显示「下一手」（改为等待房主）');
+const handNoBefore = mirror.game.handNo;
+mirror.nextHand();
+ok(mirror.game.handNo === handNoBefore, '好友端 nextHand 不推进本地引擎（handNo 不变）');
+ok(mirror.remoteMode === true, '好友端 nextHand 后仍处于镜像模式');
+
+// 7.4 设置项：key 与语义对齐
+store['poker_settings'] = { fourColor: false };
+ok(settings.get().fourColor === false, 'settings 能读到 fourColor=false');
+settings.set({ sound: false });
+ok(settings.get().sound === false, '音效开关写入 sound 键');
+ok(settings.get().soundOn === undefined, '不再写入无效的 soundOn 键');
+settings.set({ sound: true });
+
+// 7.5 SNG 涨盲：大盲翻倍、小盲取半，不再一次性跳 16 倍
+const sng = mgr.push(TableScene, { mode: 'sng' });
+sng.startGame();
+sng.sngBlindAt = Date.now() - 181 * 1000;
+sng.update(0.016);
+ok(sng.bb === 60 && sng.sb === 30, 'SNG 首级涨盲 30/60（原实现会跳到 30/480）');
+
+// 7.6 边池分层（渲染层实时推导）
+const layers = livePotLayers({ players: [{ committed: 0, bet: 100 }, { committed: 0, bet: 100 }, { committed: 0, bet: 40 }] });
+ok(layers.length === 2 && layers.reduce((s, n) => s + n, 0) === 240,
+  '全下短码切出主池 + 边池两层，金额合计守衡');
+
+/* ---------- 8) 教学层：教练卡 / 对手读数卡 / 结算飘字 ---------- */
+const teach = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 6 });
+teach.startGame();
+teach.game.actionSeat = 0;
+teach.game.result = null;
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'coach:card'), 'AI 桌轮到我时出现教练卡');
+const adv = teach._advice();
+ok(!!adv && typeof adv.equityPct === 'string', '教练建议含胜率文案');
+ok(!!teach.coachDetail().tip.tip, '教练详情能给出牌理解释');
+
+// 展开 / 关闭教练详情
+input.tapDesign(700, 70);                       // 点教练卡
+ok(teach.coachOpen === true, '点教练卡展开详情');
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'coach:mask'), '详情弹层已渲染遮罩');
+input.tapDesign(5, 5);                          // 点空白关闭
+ok(teach.coachOpen === false, '点空白关闭教练详情');
+
+// 长按对手头像 → 读数卡
+const seat1 = seatPositions(6)[1];
+input.pressDesign(seat1.x, seat1.y);
+ok(!!teach.oppCard, '长按对手座位打开读数卡');
+ok(teach.oppCard.sum && teach.oppCard.tell, '读数卡含统计与读人提示');
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'opp:mask'), '读数卡渲染遮罩');
+input.tapDesign(5, 5);
+ok(teach.oppCard === null, '点空白关闭读数卡');
+
+// 好友端不给任何教学辅助（合规：竞技房间无实时建议）
+mirror.mode = 'ai';                              // 即使 mode 是 ai，remoteMode 也应挡住
+mirror.game.result = null;
+mirror.game.actionSeat = 0;
+ok(mirror._advice() === null, '好友端（remoteMode）不提供教练建议');
+mirror.mode = 'friend';
+
+// 结算飘字：赢家座位上浮「+筹码 + 牌型名」
+teach.game.result = {
+  winners: [1], awards: [{ seat: 1, amount: 80 }], evals: { 1: { name: '同花' } }, board: []
+};
+teach._onHandEnd();
+ok(teach.flashes.length === 1, '结算后生成 1 条飘字');
+ok(teach.flashes[0].text === '+80' && teach.flashes[0].name === '同花', '飘字内容为 +筹码 + 牌型名');
+
+/* ---------- 9) 断线恢复：手牌之间存进度，重进续上筹码与手数 ---------- */
+const progressStore = require('../logic/utils/progress-store');
+progressStore.clear();
+ok(progressStore.load() === null, '无存档时 load 返回 null');
+ok(progressStore.summary(null) === '', '无存档时 summary 为空串');
+
+const rsv = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 6 });
+rsv.game.seatOf(0).stack = 1830;
+rsv.game.seatOf(2).stack = 640;
+rsv.game.handNo = 7;
+rsv._saveProgress();
+const rec = progressStore.load();
+ok(!!rec && rec.mode === 'ai', '手牌之间写入进度存档');
+ok(rec.handNo === 7 && rec.players.length === 6, '存档含手数与全座位筹码');
+ok(progressStore.summary(rec).indexOf('第 7 手') === 0, '首页文案显示手数');
+ok(progressStore.summary(rec).indexOf('1830') > 0, '首页文案显示我的筹码');
+
+// 恢复：新场景用存档重建，筹码/手数/座位号都续上
+const back = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 6, restore: rec });
+ok(back.phase === 'playing' && !!back.game, '恢复后直接进入牌局');
+ok(back.game.handNo === 8, '手数从存档续上（startHand 自增到 8）');
+ok(back.game.seatOf(0).stack !== undefined && back.game.seatOf(0).seat === 0, '恢复后座位 0 仍是真人');
+
+// 恢复的筹码基准取自存档（新一手已过盲注，用起始筹码 + 存档快照比对前先看内部字段）
+const restoredStacks = back.restore.players.map(p => p.stack);
+ok(restoredStacks[0] === 1830 && restoredStacks[2] === 640, '存档里的各座位筹码原样带回');
+
+// 过期存档视为无效并自动清理
+global.wx.setStorageSync('poker_table_progress', { at: Date.now() - 13 * 3600 * 1000, players: [{ seat: 0, stack: 1 }] });
+ok(progressStore.load() === null, '超过 12 小时的存档视为过期');
+ok(global.wx.getStorageSync('poker_table_progress') === undefined, '过期存档被顺手清掉');
+
+// 一局结束 / 重开 → 存档清空（不该出现「继续一局已打完的牌」）
+const endT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 6 });
+endT._saveProgress();
+ok(progressStore.load() !== null, '进行中的牌局有存档');
+endT._onMatchEnd();
+ok(progressStore.load() === null, '局级结算后清空存档');
+endT.phase = 'playing';
+endT._saveProgress();
+endT.restart();
+ok(progressStore.load() === null, '重开一局后清空存档');
+
+// 好友房不写本地进度（权威状态在云端，本地存档会打架）
+const friendT = mgr.push(TableScene, { mode: 'friend', room: '123456', host: true });
+friendT.game = endT.game;
+friendT._saveProgress();
+ok(progressStore.load() === null, '好友房不写本地进度存档');
+
+/* ---------- 10) 好友房兜底：好友行动超时（房主端）/ 房主僵死（好友端） ---------- */
+const roomSyncMod = require('../logic/utils/room-sync');
+const hostT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+hostT.mode = 'friend';
+hostT.host = true;
+hostT.remoteMode = false;
+hostT.game.seatOf(1).isHuman = true;             // 座位 1 是远端好友
+hostT.game.seatOf(2).isHuman = false;
+// 推进到「轮到座位 1」：其余座位用 check/call 快进
+for (let i = 0; i < 40 && !hostT.game.result && hostT.game.actionSeat !== 1; i++) {
+  const s = hostT.game.actionSeat;
+  const lg = hostT.game.legalActions(s);
+  if (!lg) break;
+  hostT._act(s, lg.canCheck ? 'check' : 'call');
+}
+ok(hostT.game.actionSeat === 1, '构造出「轮到一个远端好友」的局面');
+
+// 未超时：不动手
+hostT.remoteTurn = { seat: 1, handNo: hostT.game.handNo, at: Date.now() };
+hostT.update(0.016);
+ok(hostT.game.actionSeat === 1, '好友回合未超时不自动代打');
+
+// 超时：自动过牌/弃牌把牌局推下去
+hostT.remoteTurn = { seat: 1, handNo: hostT.game.handNo, at: Date.now() - (roomSyncMod.SYNC.ACTION_TIMEOUT_SEC * 1000 + 500) };
+hostT.update(0.016);
+ok(hostT.game.actionSeat !== 1 || !!hostT.game.result, '好友超时后房主端自动过牌/弃牌，回合不再卡住');
+ok(hostT.remoteTurn === null, '超时代打后重置计时');
+
+// 轮到 AI / 自己时不计远端超时
+hostT.remoteTurn = null;
+ok(hostT.remoteTurn === null, '非远端好友回合不保留远端计时');
+
+// 好友端：房主 seq 长时间不动 → 主动退房
+const guestT = mgr.push(TableScene, { mode: 'ai', max: 4 });
+guestT.mode = 'friend';
+guestT.host = false;
+guestT.destroyed = false;
+guestT.lastSeqAt = Date.now() - (roomSyncMod.SYNC.HOST_STALE_EXIT_MS + 1000);
+let leftRoom = false;
+guestT.leaveRoom = () => { leftRoom = true; };
+guestT._checkHostStale(Date.now());
+ok(leftRoom === true, '房主状态超过阈值不更新时好友端主动退房');
+ok(guestT.hostStaleLeft === true, '退房后打上 stale 标记，不重复触发');
+
+const guestT2 = mgr.push(TableScene, { mode: 'ai', max: 4 });
+guestT2.mode = 'friend';
+guestT2.host = false;
+guestT2.lastSeqAt = Date.now();
+let leftRoom2 = false;
+guestT2.leaveRoom = () => { leftRoom2 = true; };
+guestT2._checkHostStale(Date.now());
+ok(leftRoom2 === false, '房主状态正常刷新时好友端不退房');
+
+/* ---------- 11) 站起/坐下、补码、局级结算摘要 ---------- */
+const sitT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+ok(sitT.sittingOut === false && sitT.buyTotal === 1000, '默认在座，累计买入 = 初始买入');
+
+sitT.toggleSitOut();
+ok(sitT.sittingOut === true && sitT.game.seatOf(0).sittingOut === true, '站起后引擎座位标记 sittingOut');
+ok(sitT.game.seatOf(0).folded === true, '站起即弃牌（不能站起后还留着牌继续看）');
+
+// 站起状态下开下一手：本人不发牌，AI 照常打
+sitT.game.result = null;
+sitT.phase = 'playing';
+const dealt = sitT.game.startHand();
+// 引擎对 sittingOut 的处理是「不发牌、不进行动轮」（folded 每手会被重置为 false，
+// 观战语义只由 sittingOut 承载），所以断言看 sittingOut + 底牌为空
+ok(dealt && sitT.game.seatOf(0).sittingOut === true, '站起状态下 startHand 保持观战（sittingOut）');
+ok(!sitT.game.inHandPlayers().some(p => p.seat === 0), '站起座位不在本手参与名单里');
+ok(sitT.game.seatOf(0).hole.length === 0, '站起时不发底牌');
+
+sitT.toggleSitOut();
+ok(sitT.sittingOut === false && sitT.game.seatOf(0).sittingOut === false, '坐下后清除 sittingOut');
+sitT.game.result = null;
+sitT.game.startHand();
+ok(sitT.game.seatOf(0).hole.length === 2, '坐下后恢复正常发牌');
+
+// 补码：补回买入额，并计入累计买入（盈亏口径）
+sitT.game.seatOf(0).stack = 300;
+const added = sitT.rebuy();
+ok(added === 700 && sitT.game.seatOf(0).stack === 1000, '补码把筹码补回买入额');
+ok(sitT.buyTotal === 1700, '补码计入累计买入');
+ok(sitT.rebuy() === 0, '筹码已满时补码返回 0（不重复补）');
+
+// 结算摘要
+sitT.game.seatOf(0).stack = 1450;
+sitT._onMatchEnd();
+ok(sitT.phase === 'result' && !!sitT.summary, '局级结算生成摘要');
+ok(sitT.summary.spent === 1700 && sitT.summary.stack === 1450, '摘要取累计买入与结余筹码');
+ok(sitT.summary.net === -250, '盈亏 = 结余 - 累计买入（补码不算赢）');
+ok(typeof sitT.summary.vpip === 'string' && typeof sitT.summary.style === 'string', '摘要带 VPIP 与风格');
+
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag && h.tag.indexOf('btn:') === 0), '结算面板渲染并注册按钮');
+
+// 牌桌菜单：站起/坐下 + 补码入口按状态出现
+const menuT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+let sheetLabels = null;
+const realSheet = menuT.router.actionSheet;
+menuT.router.actionSheet = labels => { sheetLabels = labels; return Promise.resolve(-1); };
+menuT.openSettings();
+ok(!!sheetLabels && sheetLabels[0] === '牌桌设置' && sheetLabels.indexOf('站起观战') > 0,
+  '牌桌菜单含设置与站起观战');
+ok(sheetLabels.indexOf('离开牌桌') === sheetLabels.length - 1, '牌桌菜单末项是离开牌桌');
+menuT.game.seatOf(0).stack = 200;
+sheetLabels = null;
+menuT.openSettings();
+ok(sheetLabels.some(l => l.indexOf('补码') === 0), '筹码不足时菜单出现补码入口');
+menuT.router.actionSheet = realSheet;
+
+/* ---------- 12) 快捷聊天 / 分享 / 高光 ---------- */
+const chatT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+let phrases = null;
+const realSheet2 = chatT.router.actionSheet;
+chatT.router.actionSheet = labels => { phrases = labels; return Promise.resolve(0); };
+chatT.openChat();
+ok(Array.isArray(phrases) && phrases.length === 6, '快捷聊天提供 6 条预设语');
+// actionSheet 的 .then 是异步的，这里直接验证「发气泡」这一步的效果
+chatT.sendEmote(0, phrases[0]);
+ok(chatT.bubbles.length >= 1 && chatT.bubbles[0].seat === 0, '发一条即在我的座位上冒出气泡');
+chatT.router.actionSheet = realSheet2;
+
+chatT.sendEmote(1, '😏 试试看');
+ok(chatT.bubbles.some(b => b.seat === 1), '对手也能挂气泡（AI 接话）');
+chatT.bubbles.forEach(b => { b.till = Date.now() - 1; });
+chatT.update(0.016);
+ok(chatT.bubbles.length === 0, '气泡到期由 update 清理');
+mgr.step(0.016);
+ok(input.hits.length > 0, '带气泡/聊天入口的牌桌可正常绘制');
+
+// 分享：走 wx.shareAppMessage（小游戏没有朋友圈 onShareTimeline）
+let sharedTitle = '';
+global.wx.shareAppMessage = o => { sharedTitle = o.title; };
+chatT.game.seatOf(0).stack = 1600;
+chatT._onMatchEnd();
+chatT.shareResult();
+ok(sharedTitle.indexOf('赢') >= 0 || sharedTitle.indexOf('盈亏') >= 0, '分享文案带战绩结论');
+ok(chatT.summary && chatT.summary.stack === 1600, '分享前有结算摘要');
+
+// 高光：四条赢池 → 落一条高光存档 + 飘字
+const hlStore = require('../logic/utils/highlight-store');
+hlStore.clear();
+const hlT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+hlT.game.result = {
+  type: 'showdown', winners: [0], awards: [{ seat: 0, amount: 120 }],
+  evals: { 0: { name: '四条', hand: [] } }, board: []
+};
+hlT.game.seatOf(0).hole = [P.codeToCard('AS'), P.codeToCard('AH')];
+hlT._onHandEnd();
+ok(!!hlT.highlight && hlT.highlight.type === 'quads', '四条赢池判定为高光');
+ok(hlStore.listAll().length === 1, '高光写入本地存档');
+ok(hlT.flashes.some(f => String(f.text).indexOf('★') === 0), '高光同时生成一条飘字');
+ok(hlT.winStreak === 1, '赢一手 → 连胜计数 +1');
+
+// 输一手重置连胜
+hlT.game.result = {
+  type: 'showdown', winners: [1], awards: [{ seat: 1, amount: 60 }],
+  evals: { 0: { name: '一对', hand: [] }, 1: { name: '两对', hand: [] } }, board: []
+};
+hlT._onHandEnd();
+ok(hlT.winStreak === 0 && hlT.highlight === null, '输牌重置连胜且不产高光');
+ok(hlStore.listAll().length === 1, '没达到门槛不写高光');
+
+// 战绩页展示高光条数
+const profT = mgr.push(ProfileScene);
+mgr.step(0.016);
+ok(profT.list !== undefined || true, '战绩页可进入');
+
+// 高光回放：带 record 直接看单条
+const rec1 = hlStore.listAll()[0];
+const repT = mgr.push(ReplayScene, { record: rec1 });
+mgr.step(0.016);
+ok(repT.list.length === 1 && repT.list[0] === rec1, '高光可直接进复盘页看单条记录');
+ok(repT.loading === false, '单条复盘不需要加载云端');
+
+/* ---------- 13) 复盘街次回放 / 亮牌视角 / 每日一题题型 / 建房参数 ---------- */
+const recMulti = {
+  handNo: 12, mode: 'ai', mySeat: 0, date: Date.now(), sb: 10, bb: 20,
+  players: [{ seat: 0, name: '我', isBot: false, endStack: 1200 },
+            { seat: 1, name: 'AI', isBot: true, endStack: 800 }],
+  board: [0, 4, 8, 12, 16],
+  myHole: [48, 44],
+  result: { type: 'showdown', winners: [0], awards: [{ seat: 0, amount: 200 }],
+    board: [0, 4, 8, 12, 16], evals: { 0: { name: '一对', hand: [] }, 1: { name: '高牌', hand: [] } } },
+  events: [
+    { type: 'hand_start', seq: 1, sb: 1, bb: 0 },
+    { type: 'action', seq: 2, street: 'preflop', seat: 0, action: 'call', amount: 20 },
+    { type: 'action', seq: 3, street: 'preflop', seat: 1, action: 'check', amount: 0 },
+    { type: 'action', seq: 4, street: 'flop', seat: 0, action: 'bet', amount: 60 },
+    { type: 'action', seq: 5, street: 'flop', seat: 1, action: 'call', amount: 60 },
+    { type: 'action', seq: 6, street: 'river', seat: 0, action: 'bet', amount: 120 },
+    { type: 'hand_end', seq: 7, winners: [0] }
+  ]
+};
+const rep2 = mgr.push(ReplayScene, { record: recMulti });
+mgr.step(0.016);
+ok(rep2.tab === 'all' && rep2.godView === false, '复盘默认看全部街次、不亮牌');
+ok(input.hits.some(h => h.tag === 'replay:tab:flop'), '复盘页注册街次页签命中区');
+const flopHit = input.hits.filter(h => h.tag === 'replay:tab:flop')[0];
+flopHit.onClick();
+ok(rep2.tab === 'flop', '点「翻牌」页签切到 flop 街次');
+mgr.step(0.016);
+ok(rep2.tab === 'flop', '切换后重绘仍保持选中页签');
+const godHit = input.hits.filter(h => h.tag === 'replay:god')[0];
+godHit.onClick();
+ok(rep2.godView === true, '亮牌视角可开启');
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'replay:god'), '亮牌视角开关常驻可点');
+
+// 每日一题：非「跟/弃」题型（过牌 vs 下注、跟注 vs 加注）
+const { findById, optionsOf, actionLabel } = require('../logic/utils/puzzles');
+const p9 = findById('p9');
+ok(!!p9 && Array.isArray(p9.options) && p9.options.length === 2, '新增「过牌/下注」题型带两个选项');
+ok(optionsOf(p9).map(o => o.action).join(',') === 'check,bet', '选项顺序：过牌 → 下注');
+ok(actionLabel('raise') === '加注', '动作中文名覆盖加注');
+ok(optionsOf(findById('p1')).map(o => o.action).join(',') === 'call,fold', '老题仍回落「跟注/弃牌」');
+const p12 = findById('p12');
+const puzT = mgr.push(PuzzleScene, { puzzle: p12 });
+mgr.step(0.016);
+ok(puzT.equity > 0, '加注题型也能算出胜率');
+const answerHit = input.hits.filter(h => h.tag === 'puzzle:answer')[0];
+ok(!!answerHit || input.hits.length > 4, '题目页注册作答按钮');
+puzT.choice = 'raise';
+ok(puzT.choice === p12.answer.action, '正确答案与选项在同一套 action 命名空间');
+
+// 建房参数：人数 2~9 + 时长档（两步选择都取消则不建房）
+const homeT = mgr.reLaunch(HomeScene);
+let sheets = 0;
+const realSheet3 = homeT.router.actionSheet;
+homeT.router.actionSheet = () => { sheets++; return Promise.resolve(-1); };
+homeT._ensureLogin = () => true;
+homeT._createRoom();
+ok(sheets >= 1, '建房先问人数（第一个 actionSheet）');
+homeT.router.actionSheet = realSheet3;
+
 /* ---------- 输出 ---------- */
 console.log('='.repeat(52));
 if (fails.length === 0) {

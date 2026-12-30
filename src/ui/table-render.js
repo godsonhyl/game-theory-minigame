@@ -31,6 +31,8 @@ function renderTable(g, input, scene) {
   const mgr = r._manager;
   W.beginFrame(mgr.input);
   const hit = mgr.input;
+  // 四色牌开关（settings.fourColor）在场景入场时读取，切换后当帧即生效
+  W.setFourColor(scene.fourColor !== false);
 
   // ── 牌桌底 ──
   g.save();
@@ -49,11 +51,15 @@ function renderTable(g, input, scene) {
   g.stroke();
   g.restore();
 
-  const title = scene.mode === 'friend' ? '好友房 · ' + (scene.room || '')
+  const title = scene.mode === 'friend'
+    ? '好友房 · ' + (scene.room || '') + (scene.roomEndAt
+      ? ' · 剩 ' + Math.max(0, Math.round((scene.roomEndAt - Date.now()) / 60000)) + '′'
+      : '')
     : (scene.mode === 'sng' ? 'SNG 淘汰赛' : 'AI 对战 · ' + levelName(scene.level));
   W.topBar(g, hit, title, {
-    right: scene.soundOn === false ? '音效关' : '音效开',
-    onRight: () => scene.toggleSound()
+    right: '设置',
+    onRight: () => scene.openSettings(),
+    extras: [{ label: '聊', onClick: () => scene.openChat() }]
   });
 
   if (scene.phase === 'waiting') {
@@ -62,6 +68,10 @@ function renderTable(g, input, scene) {
     renderGame(g, hit, scene);
   }
   renderLog(g, scene);
+  // 教学层：教练卡（仅练习模式）→ 读数卡 → 教练详情（后画的在上层，命中优先级同序）
+  if (scene.phase !== 'waiting') renderCoach(g, hit, scene);
+  if (scene.oppCard) renderOppCard(g, hit, scene);
+  if (scene.coachOpen) renderCoachModal(g, hit, scene);
 }
 
 function levelName(level) {
@@ -89,8 +99,15 @@ function renderGame(g, hit, scene) {
   }
   const pot = game.potTotal ? game.potTotal() : 0;
   W.chip(g, CX - 46, 236, '底池 ' + pot, { size: theme.font.md, h: 24 });
+  // 边池分层：引擎的 game.pots 只在摊牌时生成，这里按各人已投入的筹码实时推层，
+  // 让全下短码造成的分池在牌局进行中就能看到（旧小程序版行为）。
+  const layers = livePotLayers(game);
+  if (layers.length > 1) {
+    const labels = layers.map((amt, i) => (i === 0 ? '主池 ' : '边池' + i + ' ') + amt);
+    layoutChips(g, 262, labels, { size: theme.font.xs, h: 18 });
+  }
   W.text(g, `${P.STREET_CN[game.street] || ''}  ·  第 ${game.handNo} 手  ·  盲注 ${game.sb}/${game.bb}`,
-    CX, 278, { size: theme.font.xs, color: C.muted, align: 'center' });
+    CX, 284, { size: theme.font.xs, color: C.muted, align: 'center' });
 
   // ── 座位 ──
   game.players.forEach((p, i) => {
@@ -172,6 +189,49 @@ function renderGame(g, hit, scene) {
         size: theme.font.sm, weight: '700', color: scene.tickLeft <= 5 ? C.red : C.gold, align: 'center'
       });
     }
+    // 长按对手头像 → 本桌读数卡（我不是对手，跳过）
+    if (!isMe) {
+      hit.addHit(x, y, w, h, null, {
+        tag: 'opp:' + (p.name || ''),
+        onLongPress: () => scene.showOpponentCard(p.seat)
+      });
+    }
+  });
+
+  // ── 快捷聊天气泡（本地气泡，4 秒消失） ──
+  (scene.bubbles || []).forEach(b => {
+    const idx = game.players.findIndex(p => p.seat === b.seat);
+    if (idx < 0) return;
+    const pos = positions[idx] || positions[0];
+    const text = String(b.text || '');
+    const bw = Math.min(180, 18 + text.length * 12);
+    const bh = 24;
+    const bx = Math.max(6, Math.min(theme.DESIGN_W - bw - 6, pos.x - bw / 2));
+    const by = (idx === 0 ? pos.y - 58 : pos.y - 50) - bh;
+    W.roundRect(g, bx, by, bw, bh, 10, 'rgba(232,188,106,0.92)', null);
+    W.text(g, text, bx + bw / 2, by + 12, {
+      size: theme.font.xs, weight: '600', color: '#101d18', align: 'center', maxWidth: bw - 10
+    });
+  });
+
+  // ── 结算飘字（+筹码 / 牌型名） ──
+  (scene.flashes || []).forEach(f => {
+    const idx = game.players.findIndex(p => p.seat === f.seat);
+    if (idx < 0) return;
+    const pos = positions[idx] || positions[0];
+    const lines = [f.text].concat(f.name ? [f.name] : []);
+    const bw = 84;
+    const bh = lines.length > 1 ? 38 : 24;
+    const bx = pos.x - bw / 2;
+    const by = (idx === 0 ? pos.y - 46 : pos.y - 52) - bh / 2;
+    W.roundRect(g, bx, by, bw, bh, 10, 'rgba(6,16,13,0.86)', C.goldDim, 1);
+    lines.forEach((t, k) => {
+      W.text(g, t, pos.x, by + (k === 0 ? 11 : 27), {
+        size: k === 0 ? theme.font.sm : theme.font.xs,
+        weight: k === 0 ? '700' : '400',
+        color: k === 0 ? C.gold : C.muted, align: 'center', maxWidth: bw - 8
+      });
+    });
   });
 
   // ── 结算横幅 ──
@@ -185,43 +245,125 @@ function renderGame(g, hit, scene) {
     });
     W.text(g, winners.map(s => (game.seatOf(s) || {}).name || ('座位' + s)).join('、') + ' 获胜',
       CX, 340, { size: theme.font.xs, color: C.muted, align: 'center' });
-    W.button(g, hit, {
-      x: CX + 180, y: 312, w: 88, h: 32, label: '下一手', variant: 'primary',
-      fontSize: theme.font.sm, onClick: () => scene.nextHand()
-    });
+    if (scene.remoteMode) {
+      // 好友端不是权威端：本地推进引擎只会把镜像打乱，这里只提示等待房主
+      W.text(g, '等待房主开下一手…', CX + 224, 328, {
+        size: theme.font.xs, color: C.dim, align: 'center'
+      });
+    } else {
+      W.button(g, hit, {
+        x: CX + 180, y: 312, w: 88, h: 32, label: '下一手', variant: 'primary',
+        fontSize: theme.font.sm, onClick: () => scene.nextHand()
+      });
+    }
   }
 
   // ── 行动栏 ──
-  if (!game.result && game.actionSeat === 0 && !scene.remoteMode) {
+  // 好友端也要能操作：动作经 roomSync.pushAction 上行，由房主权威端应用
+  if (!game.result && game.actionSeat === 0) {
     renderActionBar(g, hit, scene);
+  }
+  // 站起观战中的提示（不占行动栏位置：站起时本人已弃牌，行动栏本来就不显示）
+  if (scene.sittingOut && !game.result && scene.phase === 'playing') {
+    W.text(g, '观战中 · 右上角设置可坐下', CX, 372, {
+      size: theme.font.xs, color: C.goldDim, align: 'center'
+    });
   }
   if (scene.raiseOpen) {
     renderRaisePanel(g, hit, scene);
   }
   if (scene.phase === 'result' && !game.result) {
-    W.panel(g, CX - 120, 160, 240, 80);
-    W.text(g, '比赛结束', CX, 186, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
-    W.text(g, '名次：第 ' + (scene.sngPlacement || 1) + ' 名', CX, 212, { size: theme.font.md, align: 'center' });
-    W.button(g, hit, {
-      x: CX - 90, y: 224, w: 80, h: 28, label: '再来一局', fontSize: theme.font.xs,
-      variant: 'primary', onClick: () => scene.restart()
+    renderSettlement(g, hit, scene);
+  }
+}
+
+/**
+ * 局级结算面板：名次 + 本桌手数 / 累计买入 / 结余 / 盈亏 + 自己的 VPIP·风格。
+ * 旧版在 table 页底部弹「本桌战绩」，这里收成一张居中卡，避免和小游戏顶部
+ * 状态条抢空间。
+ */
+function renderSettlement(g, hit, scene) {
+  const s = scene.summary || scene._buildSummary && scene._buildSummary();
+  const w = 300;
+  const h = 168;
+  const x = CX - w / 2;
+  const y = 122;
+  W.panel(g, x, y, w, h);
+  const title = scene.mode === 'sng' ? 'SNG 结束 · 第 ' + (scene.sngPlacement || 1) + ' 名' : '本桌结算';
+  W.text(g, title, CX, y + 26, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
+  if (s) {
+    const rows = [
+      ['手数', s.hands + ' 手'],
+      ['累计买入', s.spent + ''],
+      ['结余筹码', s.stack + ''],
+      ['盈亏', (s.net >= 0 ? '+' : '') + s.net]
+    ];
+    rows.forEach((r, i) => {
+      const ry = y + 50 + i * 20;
+      W.text(g, r[0], x + 26, ry, { size: theme.font.sm, color: C.muted });
+      W.text(g, r[1], x + w - 26, ry, {
+        size: theme.font.sm, align: 'right',
+        color: r[1].charAt(0) === '+' ? C.green : (r[1].charAt(0) === '-' ? C.red : C.text)
+      });
     });
-    W.button(g, hit, {
-      x: CX + 10, y: 224, w: 80, h: 28, label: '返回首页', fontSize: theme.font.xs,
-      onClick: () => scene.router.reLaunch(require('../scenes/home').HomeScene)
+    W.text(g, `VPIP ${s.vpip} · AGG ${s.agg} · ${s.style}`, CX, y + 134, {
+      size: theme.font.xs, color: C.muted, align: 'center'
+    });
+  }
+  W.button(g, hit, {
+    x: CX - 130, y: y + h - 30, w: 80, h: 26, label: '再来一局', fontSize: theme.font.xs,
+    variant: 'primary', onClick: () => scene.restart()
+  });
+  W.button(g, hit, {
+    x: CX - 40, y: y + h - 30, w: 80, h: 26, label: '分享战绩', fontSize: theme.font.xs,
+    variant: 'gold', onClick: () => scene.shareResult && scene.shareResult()
+  });
+  W.button(g, hit, {
+    x: CX + 50, y: y + h - 30, w: 80, h: 26, label: '返回首页', fontSize: theme.font.xs,
+    onClick: () => scene.router.reLaunch(require('../scenes/home').HomeScene)
+  });
+  if (scene.highlight) {
+    W.text(g, '★ 高光：' + scene.highlight.text, CX, y + h - 44, {
+      size: theme.font.xs, color: C.gold, align: 'center'
     });
   }
 }
 
 function renderActionBar(g, hit, scene) {
   const game = scene.game;
-  const legal = game.legalActions(0);
+  const legal = scene._legal ? scene._legal() : game.legalActions(0);
   if (!legal) return;
+  const me = game.seatOf(0);
+  if (!me) return;
+
+  // 好友端上行后先锁住按钮，避免同一动作在等房主确认的 1.5s 里被重复提交
+  if (scene.remoteMode && scene.pendingAct) {
+    W.text(g, '已提交，等待房主确认…', CX, 300, {
+      size: theme.font.sm, color: C.muted, align: 'center'
+    });
+    return;
+  }
+
+  // 池比提示（旧版 C4：与跟注按钮同源 toCall，纯算术展示）
+  const pot = game.potTotal ? game.potTotal() : 0;
+  if (legal.toCall > 0) {
+    const ratio = Math.round(legal.toCall / Math.max(1, pot + legal.toCall) * 100);
+    W.text(g, `需跟注 ${legal.toCall} · 池比 ${ratio}%`, CX, 300, {
+      size: theme.font.xs, color: ratio >= 34 ? C.orange : C.muted, align: 'center'
+    });
+  } else {
+    W.text(g, '无需跟注 · 可过牌或下注', CX, 300, {
+      size: theme.font.xs, color: C.muted, align: 'center'
+    });
+  }
+
   const y = 378;
   const h = 38;
   const x0 = 244;
   const gap = 10;
   const w = 102;
+  // 动作语义随街面变：有人下注叫「加注」，无人下注叫「下注」
+  const verb = game.currentBet > 0 ? '加注' : '下注';
 
   W.button(g, hit, {
     x: x0, y, w, h, label: '弃牌', variant: 'danger', onClick: () => scene.act('fold')
@@ -233,18 +375,18 @@ function renderActionBar(g, hit, scene) {
   });
   W.button(g, hit, {
     x: x0 + 2 * (w + gap), y, w, h,
-    label: legal.canRaise ? '加注' : '不可加注', variant: 'primary',
+    label: legal.canRaise ? verb : '不可加注', variant: 'primary',
     disabled: !legal.canRaise, onClick: () => scene.openRaise()
   });
   W.button(g, hit, {
     x: x0 + 3 * (w + gap), y, w, h,
-    label: '全下 ' + (game.seatOf(0).bet + game.seatOf(0).stack), variant: 'gold',
+    label: '全下 ' + (me.bet + me.stack), variant: 'gold',
     disabled: !legal.canAllIn, onClick: () => scene.act('allin')
   });
 }
 
 function renderRaisePanel(g, hit, scene) {
-  const legal = scene.game.legalActions(0);
+  const legal = scene._legal ? scene._legal() : scene.game.legalActions(0);
   if (!legal) return;
   const x = 296, y = 246, w = 334, h = 126;
   W.panel(g, x, y, w, h, { fill: '#0c1d18', stroke: C.gold, lineWidth: 2 });
@@ -344,6 +486,37 @@ function renderWaiting(g, hit, scene) {
   }
 }
 
+/** 按各人总投入切出底池层级（[主池, 边池1, ...]）。全下短码就会多出层。 */
+function livePotLayers(game) {
+  const invested = (game.players || []).map(p => (p.committed || 0) + (p.bet || 0));
+  const levels = Array.from(new Set(invested.filter(a => a > 0))).sort((a, b) => a - b);
+  const layers = [];
+  let prev = 0;
+  levels.forEach(level => {
+    const count = invested.filter(a => a >= level).length;
+    const amount = (level - prev) * count;
+    if (amount > 0) layers.push(amount);
+    prev = level;
+  });
+  return layers;
+}
+
+/** 居中等宽排列一组胶囊（侧池/分层提示用），宽度按同一字体预量 */
+function layoutChips(g, y, labels, opts) {
+  const o = opts || {};
+  g.save();
+  g.font = `600 ${o.size || theme.font.xs}px ${theme.font.family}`;
+  const widths = labels.map(t => Math.max(30, g.measureText(String(t)).width + 16));
+  const gap = 8;
+  const total = widths.reduce((s, w) => s + w, 0) + gap * Math.max(0, labels.length - 1);
+  let x = CX - total / 2;
+  labels.forEach((t, i) => {
+    W.chip(g, x, y, String(t), o);
+    x += widths[i] + gap;
+  });
+  g.restore();
+}
+
 function renderLog(g, scene) {
   const log = (scene.game && scene.game.log) || [];
   if (!log.length) return;
@@ -358,4 +531,119 @@ function renderLog(g, scene) {
   });
 }
 
-module.exports = { renderTable, seatPositions, levelName };
+/** 教练卡（仅练习模式 AI 桌）：胜率/赔率结论 + 点击展开牌理 */
+function renderCoach(g, hit, scene) {
+  if (scene.mode !== 'ai' || scene.remoteMode) return;
+  const advice = scene._advice ? scene._advice() : null;
+  if (!advice) return;
+  const x = 620, y = 44, w = 292, h = 74;
+  const toneColor = advice.tone === 'strong' ? C.green
+    : advice.tone === 'weak' ? C.red
+      : advice.tone === 'draw' ? C.gold : C.muted;
+  W.panel(g, x, y, w, h, { radius: 10, fill: 'rgba(10,24,20,0.94)', stroke: toneColor });
+  W.text(g, '教练建议 · 点开看为什么', x + 12, y + 15, {
+    size: 9, color: C.goldDim, weight: '600'
+  });
+  W.wrapText(g, advice.text, x + 12, y + 34, w - 24, 15, {
+    size: theme.font.xs, color: C.text
+  });
+  hit.addHit(x, y, w, h, () => scene.openCoach(), { tag: 'coach:card' });
+}
+
+/** 对手读数卡：VPIP / AGG / 风格 / 马脚 */
+function renderOppCard(g, hit, scene) {
+  const card = scene.oppCard;
+  if (!card) return;
+  const DW = theme.DESIGN_W, DH = theme.DESIGN_H;
+  g.save();
+  g.fillStyle = C.mask;
+  g.fillRect(0, 0, DW, DH);
+  g.restore();
+  hit.addHit(0, 0, DW, DH, () => scene.closeOppCard(), { tag: 'opp:mask' });
+
+  const w = 396, h = 260, x = (DW - w) / 2, y = (DH - h) / 2;
+  W.panel(g, x, y, w, h, { radius: 12, fill: C.panel, stroke: C.panelBorder });
+  const s = card.sum;
+
+  W.avatar(g, card.name, x + 34, y + 34, 16, { active: true });
+  W.text(g, card.name, x + 60, y + 26, { size: theme.font.md, weight: '700', color: C.text, maxWidth: 220 });
+  W.text(g, '座位 ' + card.seat + ' · 筹码 ' + card.stack + ' · ' + s.hands + ' 手样本',
+    x + 60, y + 44, { size: theme.font.xs, color: C.muted, maxWidth: 280 });
+
+  W.divider(g, x + 18, y + 60, w - 36);
+
+  const rows = [
+    ['翻前入池 VPIP', s.vpipPct],
+    ['翻后激进度 AGG', s.aggText],
+    ['风格标签', s.styleLabel],
+    ['摊牌次数', s.showdownText]
+  ];
+  rows.forEach((r, i) => {
+    const ry = y + 80 + i * 22;
+    W.text(g, r[0], x + 20, ry, { size: theme.font.xs, color: C.muted });
+    W.text(g, r[1], x + w - 20, ry, {
+      size: theme.font.sm, weight: '600', color: i === 2 ? C.gold : C.text, align: 'right'
+    });
+  });
+
+  // 马脚结论（结论性文案用一张浅底卡片承载，和上面四行数值区分开）
+  const tw = w - 36, th = 56;
+  const tx = x + 18, ty = y + 158;
+  W.roundRect(g, tx, ty, tw, th, 8, 'rgba(232,188,106,0.08)', C.goldDim, 1);
+  W.text(g, '读人提示', tx + 10, ty + 13, { size: 9, color: C.goldDim, weight: '600' });
+  W.wrapText(g, card.tell, tx + 10, ty + 30, tw - 20, 14, {
+    size: theme.font.xs, color: C.text
+  });
+
+  W.text(g, '点空白处关闭', x + 18, y + h - 8, { size: 9, color: C.dim });
+  W.button(g, hit, {
+    x: x + w - 106, y: y + h - 36, w: 88, h: 26,
+    label: '关闭', variant: 'primary', fontSize: theme.font.xs,
+    onClick: () => scene.closeOppCard()
+  });
+}
+
+/** 教练详情：牌理 + 起手牌分类 + 合规声明 */
+function renderCoachModal(g, hit, scene) {
+  const d = scene.coachDetail ? scene.coachDetail() : null;
+  if (!d) return;
+  const DW = theme.DESIGN_W, DH = theme.DESIGN_H;
+  g.save();
+  g.fillStyle = C.mask;
+  g.fillRect(0, 0, DW, DH);
+  g.restore();
+  hit.addHit(0, 0, DW, DH, () => scene.closeCoach(), { tag: 'coach:mask' });
+
+  const w = 440, h = 244, x = (DW - w) / 2, y = (DH - h) / 2;
+  W.panel(g, x, y, w, h, { radius: 12, fill: C.panel, stroke: C.goldDim });
+  W.text(g, '教练为什么这么建议', x + 18, y + 22, {
+    size: theme.font.md, weight: '700', color: C.gold
+  });
+  W.wrapText(g, d.advice.text, x + 18, y + 46, w - 36, 18, {
+    size: theme.font.sm, color: C.text
+  });
+
+  let ly = y + 92;
+  if (d.cls) {
+    W.text(g, '起手牌：' + d.cls.label, x + 18, ly, { size: theme.font.sm, weight: '600', color: C.gold });
+    ly += 20;
+  }
+  W.text(g, '胜率 ' + d.advice.equityPct + '  ·  所需赔率 ' + d.advice.potOdds +
+    (d.advice.draws && d.advice.draws.outs ? '  ·  ' + d.advice.draws.desc + '（' + d.advice.draws.outs + ' 张补牌）' : ''),
+  x + 18, ly, { size: theme.font.xs, color: C.muted });
+  ly += 18;
+  W.wrapText(g, (d.tip && d.tip.tip) || '', x + 18, ly, w - 36, 16, {
+    size: theme.font.xs, color: C.text
+  });
+
+  W.text(g, '仅练习模式提供建议 · 竞技房间不含任何辅助', x + 18, y + h - 22, {
+    size: 9, color: C.dim
+  });
+  W.button(g, hit, {
+    x: x + w - 104, y: y + h - 40, w: 86, h: 28,
+    label: '知道了', variant: 'primary', fontSize: theme.font.xs,
+    onClick: () => scene.closeCoach()
+  });
+}
+
+module.exports = { renderTable, seatPositions, levelName, livePotLayers };
