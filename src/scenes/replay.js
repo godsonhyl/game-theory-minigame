@@ -44,8 +44,15 @@ class ReplayScene extends Scene {
   async _load() {
     try {
       if (this.params.room) {
+        // auth.listRoomReplays 返回云端行数组 [{ owner_id, room_no, hand_no, payload, created_at }]，
+        // 真正的复盘记录在 payload 里（{ handNo, mode, mySeat, date, sb, bb, players, board,
+        // myHole, result, events }）。旧实现直接把行对象当记录用，导致 rec.events 全是 undefined。
+        // 兼容已是裸记录的形态（如本地高光直接塞入）；没有 events 的条目（SNG 结算单等）过滤掉。
         const rows = await auth.listRoomReplays(this.params.room);
-        this.list = Array.isArray(rows) ? rows.slice().reverse() : [];
+        const list = (Array.isArray(rows) ? rows : [])
+          .map(r => (r && r.payload) ? r.payload : r)
+          .filter(r => r && Array.isArray(r.events));
+        this.list = list.reverse();
       } else {
         this.list = (replayStore.listAll() || []).slice().reverse();
       }
@@ -54,6 +61,48 @@ class ReplayScene extends Scene {
     } finally {
       this.loading = false;
     }
+  }
+
+  /**
+   * 把复盘记录的事件流按街归属标准化。
+   *
+   * ⚠️ 真实引擎的 action 事件**不带 street 字段**（只有 street 事件携带街名），
+   * 旧 draw 直接用 `e.street === this.tab` 过滤会把所有动作都漏掉（undefined !== 'flop'）。
+   * 这里按 legacy `pages/replay/replay.js` 的 buildStreets 口径跟踪当前街：
+   *   - 维护 curStreet，遇 `type === 'street'` 推进；事件自带 street 也尊重
+   *     （测试构造的事件直接带 street 而没有 street 事件）并同步推进 curStreet，
+   *     让其后无 street 字段的收尾事件（hand_end 等）也归入正确的街；
+   *   - 每个事件标注 `_street = e.street || curStreet`；
+   *   - deal 事件的 e.cards 累计到 boardByStreet（按 e.street || curStreet 归入）；
+   *   - action 事件的 amount 累计到 potByStreet（含补录的虚拟 blind）。
+   * 返回 { events, boardByStreet, potByStreet }。events 是浅拷贝（不改原 rec.events）。
+   */
+  _buildStreets(rec) {
+    const evs = Array.isArray(rec && rec.events) ? rec.events : [];
+    const boardByStreet = { preflop: [], flop: [], turn: [], river: [], showdown: [] };
+    const potByStreet = { preflop: 0, flop: 0, turn: 0, river: 0, showdown: 0 };
+    let cur = 'preflop';
+    const out = [];
+    for (let i = 0; i < evs.length; i++) {
+      const e = evs[i] || {};
+      // 任何自带 street 的事件都视为「当前街」推进（不只 street 事件）：
+      // 测试/高光伪造的事件流可能只有 action 自带 street 而没有 street 事件，
+      // 此时让 cur 跟上，后续无 street 字段的收尾事件（如 hand_end）才能
+      // 归入正确的街，draw 里才不会在「结束」行前打出错位的街标题。
+      if (e.street) cur = e.street;
+      const st = e.street || cur;
+      // 浅拷贝避免污染 rec.events（与高光存档共用同一份 events 引用）
+      out.push(Object.assign({}, e, { _street: st }));
+      if (e.type === 'deal') {
+        if (boardByStreet[st]) {
+          (e.cards || []).forEach(c => { if (boardByStreet[st].indexOf(c) < 0) boardByStreet[st].push(c); });
+        }
+      } else if (e.type === 'action') {
+        const amt = Number(e.amount) || 0;
+        if (potByStreet[st] !== undefined) potByStreet[st] += amt;
+      }
+    }
+    return { events: out, boardByStreet, potByStreet };
   }
 
   draw(g) {
@@ -145,16 +194,33 @@ class ReplayScene extends Scene {
     }
 
     // 逐街事件（按街次过滤）
-    const events = (rec.events || []).filter(e => this.tab === 'all' || e.street === this.tab || e.type === 'hand_start');
+    // ⚠️ 引擎 action 事件不带 street 字段，必须用 _buildStreets 标准化后的 _street 过滤。
+    const built = this._buildStreets(rec);
+    const normEvents = built.events;
+    const events = normEvents.filter(e =>
+      this.tab === 'all' || e._street === this.tab || e.type === 'hand_start');
     let y = 208;
     let lastStreet = '';
     for (let i = 0; i < events.length && y < 392; i++) {
       const e = events[i];
-      const st = STREET_ORDER[e.street] || e.street || '';
-      if (st && st !== lastStreet) {
-        W.text(g, '── ' + st + ' ──', 276, y, { size: theme.font.xs, weight: '600', color: C.gold });
-        y += 18;
-        lastStreet = st;
+      // street 事件：只做街标题分隔，不打印自身
+      if (e.type === 'street') {
+        const st = STREET_ORDER[e._street] || e._street || '';
+        if (st && st !== lastStreet) {
+          W.text(g, '── ' + st + ' ──', 276, y, { size: theme.font.xs, weight: '600', color: C.gold });
+          y += 18;
+          lastStreet = st;
+        }
+        continue;
+      }
+      // 动作/结束事件：街变化时先打街标题（事件自带 street 而无 street 事件时也能分组）
+      if (e.type !== 'hand_start') {
+        const st = STREET_ORDER[e._street] || e._street || '';
+        if (st && st !== lastStreet) {
+          W.text(g, '── ' + st + ' ──', 276, y, { size: theme.font.xs, weight: '600', color: C.gold });
+          y += 18;
+          lastStreet = st;
+        }
       }
       if (e.type === 'action' || e.type === 'hand_end') {
         const label = e.action === 'blind' ? (e.amount + ' 盲注')

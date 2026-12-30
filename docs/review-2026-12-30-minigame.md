@@ -260,4 +260,16 @@ this.sb = Math.round(this.bb / 2);
 | 修掉的老 bug | 题目页 `quickEquity` 返回的是对象（`{equity,...}`），旧代码直接 `*100` → 题面胜率显示 `NaN%`，现在取 `.equity` |
 | 回归 | 新增 `tests/test-highlights.js`（20 项）；运行时断言 84 → 133（气泡、分享文案、高光落库与飘字、连胜重置、页签切换、亮牌开关、题型选项、建房第一步） |
 
-累计测试基线：engine 372 / runtime 133 / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 73 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → 44 文件 / 250.4 KB。
+### 第五批（小游戏化收口：SNG 终局 / 读数卡布局 / 好友轮询调度）
+
+| 编号 | 问题 | 改法 |
+| --- | --- | --- |
+| 5.1 | SNG 终局名次倒置 + 重复高光 | `_sngRecordEliminations` 幂等记账（新淘汰者从末位倒推，下限 2），供 `_sngDetectEliminations` / `_sngCheckFinalize` 共用；`_sngCheckFinalize` 先 `_sngEnding` 早守卫、先补记终局手输光者、再按筹码降序给幸存者分名次（唯一幸存者拿 1），`sngPlacement` 取自 `sngPlaces[0]`，仅 `addHighlight` 成功才设 `highlight`；新增 `_sngFillMissingPlaces` 在 `_onMatchEnd` 生成 summary 前兜底并回填 `sngPlacement`；`_startHand` 失败 SNG 分支先 `_sngDetectEliminations` 再收尾 |
+| 5.2 | 读数卡「本手统计」累计历史 | `showOpponentCard` 反向找最后一个 `hand_start`，只把该手事件切片传给 `analyzeOpponent`（此前传全量 events，`analyzeOpponent` 不按手分段，会把上几手动作累加进来）；无 `hand_start` 返回 null，渲染层跳过该行 |
+| 5.3 | 读数卡元素重叠/溢出卡底 | 导出纯几何 `oppCardLayout(card)`（h=360，y=34..394 在 428 视口内；`tell` 框吃剩余高度、`maxLines` 按框高反算 1..5 行；关闭按钮 `y+h-36`）；`renderOppCard` 改按布局绘制。`widgets.wrapText` 的 `\n` 分支补 `maxLines` 检查（此前显式换行绕过上限，多行文案画到卡片外） |
+| 5.4 | 房主轮询反复重置 bot 调度延迟 | `_pollFriend` host 尾部补调度加 `!this.aiTimer` 守卫（`_scheduleIfNeeded` 会先清旧 timer 重建，旧实现每 1.5s 轮询都重置，等待中的 bot 可能永远等不到出手）；`phase==='playing' && !game.result` 才补 |
+| 5.5 | SNG 可补码 / 可站起 | 补码限 `mode === 'ai'`（`canRebuy`/`rebuy()` 双闸）；站起限于 `mode === 'ai'` 或好友房房主（`openSettings` + `toggleSitOut` 返回空操作），避免 SNG 站起致下一手人数不足被误判终局 |
+| 5.6 | 结算卡高光行与 VPIP/按钮挤在一起 | `renderSettlement` h 168→188，y 122→120，高光行移到 `y+140`，按钮统一 `btnY = y+h-32`；删除死常量 `READY_TIMEOUT_SEC` |
+| 5.7 | 回归测试 | `tests/test-minigame-runtime.js` 新增第 14 节（SNG 输光/夺冠终局名次与高光幂等、禁补码禁站起、读数卡几何与渲染、本手统计切片、`_pollFriend` 不重置 `aiTimer`、AI 桌菜单、结算按钮），运行时断言 133 → 179 |
+
+累计测试基线：engine 372 / runtime 179 / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 73 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → 44 文件 / 796.7 KB（压缩后 268.8 KB）。

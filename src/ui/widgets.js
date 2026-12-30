@@ -45,27 +45,32 @@ function text(g, str, x, y, opts) {
 function wrapText(g, str, x, y, maxWidth, lineHeight, opts) {
   const s = String(str == null ? '' : str);
   const o = opts || {};
+  const maxLines = o.maxLines || 0;
   g.save();
   g.font = `${o.weight || '400'} ${o.size || theme.font.md}px ${theme.font.family}`;
   const chars = Array.from(s);
   let line = '';
   let cy = y;
   let count = 0;
+  // 统一的「行满即截断」：maxLines 为 0/缺省时保持原有不截断行为。
+  // 旧实现只在自动折行分支检查 maxLines，显式 '\n' 分支绕过了上限——
+  // 多行文案（如读数卡「滚动结论 + 马脚提示」）会一路画到卡片外。
   for (let i = 0; i < chars.length; i++) {
     if (chars[i] === '\n') {
       text(g, line, x, cy, o);
       line = '';
-      cy += lineHeight;
       count++;
+      cy += lineHeight;
+      if (maxLines && count >= maxLines) { g.restore(); return cy; }
       continue;
     }
     const next = line + chars[i];
     if (g.measureText(next).width > maxWidth && line) {
       text(g, line, x, cy, o);
-      line = chars[i];
-      cy += lineHeight;
       count++;
-      if (o.maxLines && count >= o.maxLines) { g.restore(); return cy; }
+      cy += lineHeight;
+      if (maxLines && count >= maxLines) { g.restore(); return cy; }
+      line = chars[i];
     } else {
       line = next;
     }

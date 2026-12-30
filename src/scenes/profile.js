@@ -11,6 +11,8 @@ const { auth } = require('../../logic/utils/auth');
 const chartStats = require('../../logic/utils/chart-stats');
 const sngStore = require('../../logic/utils/sng-store');
 const highlightStore = require('../../logic/utils/highlight-store');
+const styleAnalyzer = require('../../logic/utils/style-analyzer');   // 打法画像（吃本地复盘缓存存量）
+const replayStore = require('../../logic/utils/replay-store');        // 风格画像的数据源
 
 const C = theme.color;
 
@@ -19,6 +21,14 @@ class ProfileScene extends Scene {
     super.onEnter(params);
     this.records = [];
     this.loading = true;
+    // 风格画像：吃本地复盘缓存的行为统计（纯客户端、无网络），同步计算一次，
+    // 这样测试在 _load（拉云端战绩）完成前也能读到 styleAnalysis。
+    // analyze 在样本 < styleAnalyzer.VPipMin(10) 时返回 { sample, insufficient: true }。
+    try {
+      this.styleAnalysis = styleAnalyzer.analyze(replayStore.listAll() || []);
+    } catch (e) {
+      this.styleAnalysis = { sample: 0, insufficient: true };
+    }
     this._load();
   }
 
@@ -66,15 +76,40 @@ class ProfileScene extends Scene {
     W.divider(g, 32, 222, 246);
     W.text(g, '牌型分布', 34, 242, { size: theme.font.md, weight: '600', color: C.gold });
     if (!types.length) {
-      W.text(g, '暂无战绩数据', 34, 274, { size: theme.font.sm, color: C.dim });
+      W.text(g, '暂无战绩数据', 34, 262, { size: theme.font.sm, color: C.dim });
     } else {
-      types.slice(0, 7).forEach((t, i) => {
-        const y = 266 + i * 20;
+      // 最多 5 行、紧凑行距（行高 16、进度条高 6），为底部「打法画像」腾出空间。
+      // 旧实现 7 行 × 行高 20 会占到 y=386，挤掉了画像区块（面板底边 410）。
+      types.slice(0, 5).forEach((t, i) => {
+        const y = 262 + i * 16;
         W.text(g, t.name, 34, y, { size: theme.font.xs });
         W.text(g, String(t.count), 276, y, { size: theme.font.xs, color: C.muted, align: 'right' });
-        W.roundRect(g, 110, y - 4, 120, 8, 4, C.panelLight);
-        W.roundRect(g, 110, y - 4, Math.max(2, 120 * t.pct / 100), 8, 4, C.gold);
+        W.roundRect(g, 110, y - 3, 120, 6, 3, C.panelLight);
+        W.roundRect(g, 110, y - 3, Math.max(2, 120 * t.pct / 100), 6, 3, C.gold);
       });
+    }
+
+    // 打法画像：吃本地复盘缓存的行为统计（VPIP / AGG / 摊牌胜率 → 四象限）。
+    // 样本 < 10 局时 analyze 返回 insufficient，显示「样本不足」提示，不硬算。
+    W.divider(g, 32, 338, 246);
+    W.text(g, '打法画像', 34, 350, { size: theme.font.sm, weight: '600', color: C.gold });
+    const sa = this.styleAnalysis;
+    if (!sa || sa.insufficient) {
+      const n = sa && typeof sa.sample === 'number' ? sa.sample : 0;
+      W.wrapText(g, '样本不足（' + n + '/10 局），多打几局再看风格画像', 34, 364, 240, 14,
+        { size: theme.font.xs, color: C.dim, maxLines: 2 });
+    } else {
+      // 第一行：象限 + VPIP + AGG（金色文本色，maxWidth 防溢出）
+      W.text(g, sa.quadrant + ' · VPIP ' + sa.vpipPct + ' · AGG ' + sa.aggText,
+        34, 366, { size: theme.font.xs, color: C.gold, maxWidth: 246 });
+      // 第二行：首条行为观察（描述性、不评判），单行截断
+      if (sa.observations && sa.observations[0]) {
+        W.text(g, sa.observations[0], 34, 380,
+          { size: theme.font.xs, color: C.dim, maxWidth: 240 });
+      } else if (sa.sdWinPct) {
+        W.text(g, '摊牌胜率 ' + sa.sdWinPct, 34, 380,
+          { size: theme.font.xs, color: C.dim, maxWidth: 240 });
+      }
     }
 
     // ── 右上：胜率曲线 + 盈亏走势 ──
@@ -106,7 +141,10 @@ class ProfileScene extends Scene {
     W.text(g, '最近战绩', 324, 260, { size: theme.font.md, weight: '600', color: C.gold });
     const sngs = sngStore.list();
     if (sngs.length) {
-      W.text(g, '最近 SNG：第 ' + sngs[0].me.placement + ' 名', 886, 260, {
+      // 防御性：sng-store 旧格式存 me.placement，新格式可能改用 myPlace，两者都兜住。
+      const last = sngs[0];
+      const place = last.me ? last.me.placement : (last.myPlace || 1);
+      W.text(g, '最近 SNG：第 ' + place + ' 名', 886, 260, {
         size: theme.font.xs, color: C.gold, align: 'right'
       });
     }

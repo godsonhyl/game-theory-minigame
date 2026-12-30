@@ -559,15 +559,183 @@ homeT._createRoom();
 ok(sheets >= 1, '建房先问人数（第一个 actionSheet）');
 homeT.router.actionSheet = realSheet3;
 
-/* ---------- 输出 ---------- */
-console.log('='.repeat(52));
-if (fails.length === 0) {
-  console.log('全部通过：' + pass + ' 项断言 ✓');
-  console.log('='.repeat(52) + '\n');
-  process.exit(0);
-} else {
-  console.log('通过 ' + pass + ' 项，失败 ' + fails.length + ' 项：\n');
-  fails.forEach((f, i) => console.log('  ' + (i + 1) + '. ' + f));
-  console.log('='.repeat(52) + '\n');
+/* ---------- 14) SNG 终局名次 / 高光幂等 / 禁补码禁站起 / 读数卡布局 / 轮询调度 ---------- */
+const sngStore = require('../logic/utils/sng-store');
+const { oppCardLayout } = require('../src/ui/table-render');
+
+// 14.1 SNG 终局（我输光）：先补记终局手输光者名次，唯一幸存者拿第 1，我不误播夺冠高光
+hlStore.clear();
+sngStore.clear();
+const sngLose = mgr.push(TableScene, { mode: 'sng' });
+sngLose.startGame();                       // 9 人 SNG，sngNextPlace=9
+ok(sngLose.sngNextPlace === 9 && Object.keys(sngLose.sngPlaces).length === 0, 'SNG 开局：sngNextPlace=人数、名次表为空');
+// 构造「8 人已淘汰 + 我（座位 0）终局手输光 + 座位 3 幸存」：模拟手结束链路
+sngLose.game.players.forEach(p => { if (p.seat !== 0 && p.seat !== 3) p.stack = 0; });
+sngLose._sngDetectEliminations();          // 7 个 stack=0 座位连号记 9..3 名
+ok(sngLose.sngPlaces[1] === 9 && sngLose.sngPlaces[8] === 3, '淘汰名次从末位倒推（首个淘汰第 9 名，末位淘汰第 3 名）');
+ok(sngLose.phase === 'playing', '尚有 2 人存活时未终局');
+sngLose.game.players.forEach(p => { if (p.seat === 0) p.stack = 0; });   // 我在终局手输光
+sngLose.game.handNo = 5;
+sngLose._onHandEnd();                      // 手结束 → _sngCheckFinalize
+ok(sngLose.phase === 'result', '存活 <=1 时进入结算');
+ok(sngLose.sngPlaces[0] === 2, '终局手输光者先被补记为第 2 名（旧实现漏记 → 结算兜底第 1）');
+ok(sngLose.sngPlaces[3] === 1, '唯一幸存者拿第 1 名（旧实现被分到倒数名次）');
+ok(sngLose.sngPlacement === 2, '我的名次 = 2（sngPlacement 与名次表一致）');
+ok(!sngLose.highlight && hlStore.listAll().filter(r => r.type === 'sng_win').length === 0,
+  '我未夺冠：不播 champion、不落 sng_win 高光');
+const sngRec = sngStore.latest();
+ok(!!sngRec && sngRec.rows.length === 9, 'SNG 结算单落本地存档（9 行）');
+ok(sngRec.rows[0].seat === 3 && sngRec.rows[0].place === 1, '结算单按名次升序：冠军在前');
+ok(sngRec.rows[1].seat === 0 && sngRec.rows[1].place === 2, '结算单我的名次为第 2（不出现兜底第 1）');
+ok(sngRec.myPlace === 2 && sngRec.me.placement === 2, '结算单 myPlace / me.placement = 2');
+ok(sngLose.nextTimer === null && sngLose.aiTimer === null, 'SNG 终局不挂 nextTimer / aiTimer');
+// 重复调用 _sngCheckFinalize：_sngEnding 幂等，不再改档/重复存档
+const recCountBefore = sngStore.list().length;
+sngLose._sngCheckFinalize();
+ok(sngStore.list().length === recCountBefore && sngLose.phase === 'result', '终局后重复调用 _sngCheckFinalize 幂等（不重复入档）');
+
+// 14.2 SNG 终局（我夺冠）：champion + sng_win 高光只落一次，重复调用不重复
+hlStore.clear();
+sngStore.clear();
+const sngWin = mgr.push(TableScene, { mode: 'sng' });
+sngWin.startGame();
+sngWin.game.players.forEach(p => { if (p.seat !== 0) p.stack = 0; });
+sngWin.game.handNo = 6;
+// 让 game 有 result 才满足 addHighlight 的 `g.events.length && g.result` 前置
+sngWin.game.result = { type: 'fold', winners: [0], awards: [{ seat: 0, amount: 200 }], board: [] };
+sngWin._onHandEnd();
+ok(sngWin.sngPlacement === 1 && sngWin.sngPlaces[0] === 1, '我夺冠：sngPlacement=1');
+ok(sngWin.highlight && sngWin.highlight.type === 'sng_win', '我夺冠：落 sng_win 高光');
+ok(hlStore.listAll().filter(r => r.type === 'sng_win').length === 1, 'sng_win 高光只入档一次');
+sngWin._sngCheckFinalize();
+ok(hlStore.listAll().filter(r => r.type === 'sng_win').length === 1, '重复 _sngCheckFinalize 不重复入档 sng_win 高光');
+ok(sngWin.sngPlaces[1] === 9 && sngWin.sngPlaces[8] === 2, '其余 8 人按末位倒推名次（9 人 SNG 第 9~2 名）');
+const winRec = sngStore.latest();
+ok(!!winRec && winRec.myPlace === 1 && winRec.title.indexOf('恭喜夺冠') > 0, '夺冠结算单标题「恭喜夺冠」');
+ok(winRec.rows[0].seat === 0 && winRec.rows[0].place === 1, '夺冠结算单冠军在首行');
+
+// 14.3 SNG 禁止补码 / 禁止站起：淘汰赛固定 2000 筹码
+const sngMenu = mgr.push(TableScene, { mode: 'sng' });
+sngMenu.startGame();
+sngMenu.game.seatOf(0).stack = 500;
+ok(sngMenu.rebuy() === 0 && sngMenu.game.seatOf(0).stack === 500, 'SNG 调用 rebuy() 直接拒绝（不补码）');
+ok(sngMenu.buyTotal === 2000, 'SNG 累计买入保持初始 2000');
+let sngLabels = null;
+const realSngSheet = sngMenu.router.actionSheet;
+sngMenu.router.actionSheet = labels => { sngLabels = labels; return Promise.resolve(-1); };
+sngMenu.openSettings();
+ok(!!sngLabels && !sngLabels.some(l => l.indexOf('补码') === 0), 'SNG 菜单不出现补码入口');
+ok(sngLabels.indexOf('站起观战') < 0, 'SNG 菜单不出现站起观战');
+ok(!!sngMenu.game.seatOf(0) && sngMenu.game.seatOf(0).sittingOut !== true, 'SNG 我始终在座');
+sngMenu.toggleSitOut();
+ok(sngMenu.sittingOut === false, 'SNG toggleSitOut 为空操作');
+sngLabels = null;
+sngMenu.router.actionSheet = realSngSheet;
+
+// 14.4 读数卡布局：h=360 视口内安全、无重叠、不溢出卡底（含全套扩展字段）
+const fullCard = {
+  styleBars: [1, 2, 3, 4, 5].map(i => ({ label: '条' + i, pct: 20 * i })),
+  oppStats: { vpipText: '是', aggText: '1.50 : 1' }
+};
+const L = oppCardLayout(fullCard);
+const L2 = oppCardLayout({});              // 好友房真人：无风格条 / 无本手统计
+ok(L.h === 360 && L.y === 34 && L.y + L.h === 394 && L.y + L.h <= 428, '读数卡 360 高、在 428 视口内');
+ok(L.tell.y + L.tell.h <= L.closeBtn.y, '读数卡：读人提示框底边不低于关闭按钮顶边（不重叠）');
+ok(L.tell.maxLines >= 2, '读数卡：读人提示至少容纳 2 行（有风格条/本手统计时）');
+ok(L.closeBtn.y + L.closeBtn.h <= L.y + L.h, '读数卡：关闭按钮在卡片内');
+ok(L.hint.y >= L.closeBtn.y && L.hint.y <= L.y + L.h, '读数卡：「点空白处关闭」位于底部关闭区且在卡片内');
+ok(L.tell.y + 30 + L.tell.maxLines * L.tell.lineHeight <= L.tell.y + L.tell.h,
+  '读数卡：wrapText 最大行高不超过 tell 框高');
+ok(L2.tell.y < L.tell.y && L2.tell.y + L2.tell.h <= L2.closeBtn.y,
+  '读数卡降级布局（无风格条）：提示框更靠上且仍不与按钮重叠');
+ok(L.rowY[0] > L.y + 80 && L.rowY[3] < L.barY[0], '读数卡：数值行在分隔线下、风格条上方');
+ok(L.oppY > L.barY[4] && L.oppY < L.tell.y, '读数卡：本手统计在风格条与读人提示之间');
+// 实际渲染一次（长 tell 多行，验证 wrapText maxLines 截断不抛错）
+const cardT = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 6 });
+cardT.startGame();
+cardT.showOpponentCard(1);
+ok(!!cardT.oppCard && cardT.oppCard.styleBars.length === 5, 'AI 桌对手卡带 5 条风格条');
+cardT.oppCard.tell = '第一行\n第二行\n第三行\n第四行\n第五行\n第六行';
+let renderErr = null;
+try { mgr.step(0.016); } catch (e) { renderErr = e; }
+ok(renderErr === null, '多行 tell 的读数卡渲染不抛错');
+ok(input.hits.some(h => h.tag === 'opp:mask'), '读数卡遮罩可点（点空白关闭）');
+cardT.closeOppCard();
+
+// 14.5 showOpponentCard 本手统计只切最后一个 hand_start（不跨手累计）
+const oppT = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 4 });
+oppT.startGame();
+oppT.game.events = [
+  { type: 'hand_start', handNo: 1 },
+  { type: 'action', street: 'preflop', seat: 1, action: 'raise', amount: 60 },
+  { type: 'action', street: 'flop', seat: 1, action: 'raise', amount: 60 },
+  { type: 'hand_start', handNo: 2 },
+  { type: 'action', street: 'preflop', seat: 1, action: 'check', amount: 0 }
+];
+oppT.game.seatOf(1).hole = [P.cardToCode(0), P.cardToCode(4)];
+oppT.showOpponentCard(1);
+ok(!!oppT.oppCard.oppStats, '读数卡含本手统计');
+ok(oppT.oppCard.oppStats.vpipText === '否' && oppT.oppCard.oppStats.postAgg === 0,
+  '本手统计只看最后一个 hand_start 之后（上一手的加注不累计进来）');
+oppT.game.events = [{ type: 'action', street: 'preflop', seat: 1, action: 'call', amount: 20 }];
+oppT.showOpponentCard(1);
+ok(oppT.oppCard.oppStats === null, '无 hand_start 事件时本手统计为 null（渲染层跳过）');
+oppT.closeOppCard();
+
+// 14.6 房主轮询补调度不重置已有 aiTimer（1.5s poll 不再反复清掉 bot 延迟）
+// 不走 onEnter({mode:'friend'})（会异步查房），按第 10 节同样手法原地切 friend 房主态。
+const pollT = mgr.push(TableScene, { mode: 'ai', quick: true, level: 'advanced', max: 4 });
+pollT.mode = 'friend';
+pollT.room = '9';
+pollT.host = true;
+pollT.remoteMode = false;
+pollT.phase = 'playing';
+pollT.heartbeatAt = Date.now();
+pollT.game.result = null;
+pollT.game.players.forEach(p => { if (p.seat > 0) p.isHuman = false; });
+pollT.game.actionSeat = 1;
+if (pollT.aiTimer) { clearTimeout(pollT.aiTimer); pollT.aiTimer = null; }
+pollT.aiTimer = setTimeout(() => {}, 5000);
+const keepTimer = pollT.aiTimer;
+const realRoomSync = require('../logic/utils/room-sync');
+const savedPoll = realRoomSync.poll;
+realRoomSync.poll = async () => [{ owner_id: 'u0', seat: 0, name: '房主', is_host: true, heartbeat_at: new Date().toISOString(), state: null, action: null, ready_hand: 0 }];
+pollT._pollFriend().then(() => {
+  ok(pollT.aiTimer === keepTimer, '_pollFriend 房主末尾不重置正在等待的 aiTimer');
+  if (pollT.aiTimer) { clearTimeout(pollT.aiTimer); pollT.aiTimer = null; }
+  realRoomSync.poll = savedPoll;
+  pollT.destroyed = true;
+
+  // 14.7 AI 模式站起仍可用、补码仅 AI 模式；好友房房主菜单仍有站起
+  const aiMenu = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+  aiMenu.game.seatOf(0).stack = 200;
+  let aiLabels = null;
+  aiMenu.router.actionSheet = labels => { aiLabels = labels; return Promise.resolve(-1); };
+  aiMenu.openSettings();
+  ok(aiLabels.indexOf('站起观战') > 0 && aiLabels.some(l => l.indexOf('补码') === 0), 'AI 桌菜单保留站起观战与补码入口');
+
+  // 14.8 renderSettlement 高度/按钮布局（h=188，按钮 y+156..182 在卡内）
+  const setT = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+  setT.game.seatOf(0).stack = 1200;
+  setT._onMatchEnd();
+  mgr.step(0.016);
+  ok(input.hits.some(h => h.tag === 'btn:再来一局') && input.hits.some(h => h.tag === 'btn:分享战绩'),
+    '结算面板渲染三按钮（再来一局 / 分享战绩 / 返回首页）');
+  ok(input.hits.some(h => h.tag === 'btn:返回首页'), '结算面板含返回首页');
+
+  /* ---------- 输出 ---------- */
+  console.log('='.repeat(52));
+  if (fails.length === 0) {
+    console.log('全部通过：' + pass + ' 项断言 ✓');
+    console.log('='.repeat(52) + '\n');
+    process.exit(0);
+  } else {
+    console.log('通过 ' + pass + ' 项，失败 ' + fails.length + ' 项：\n');
+    fails.forEach((f, i) => console.log('  ' + (i + 1) + '. ' + f));
+    console.log('='.repeat(52) + '\n');
+    process.exit(1);
+  }
+}).catch(e => {
+  console.error('异步测试段异常：', e);
   process.exit(1);
-}
+});

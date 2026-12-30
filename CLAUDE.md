@@ -43,9 +43,11 @@
 ## 常用命令
 
 ```bash
-npm test                 # 11 个套件全跑（引擎/小游戏运行时/房卡/云规范/好友房同步/SDK/存储/语法/架构/打包/迁移）
+npm test                 # 13 个套件全跑（引擎/小游戏运行时/房卡/云规范/好友房同步/对手统计/高光/SDK/存储/语法/架构/打包/迁移）
 npm run test:engine      # 372 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
+npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
+npm run test:highlights  # 高光判定（highlights 20 项）
 npm run pack             # 生成 dist/game-theory-minigame-0.1.0.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包

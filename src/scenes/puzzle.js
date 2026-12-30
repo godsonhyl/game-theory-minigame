@@ -76,22 +76,19 @@ class PuzzleScene extends Scene {
 
     // 选择
     // 题型不只「跟/弃」：过牌 vs 下注、跟注 vs 加注 都靠 puzzle.options 声明，
-    // 老题没有 options 时回落两按钮（puzzles.optionsOf）。
+    // 老题没有 options 时 optionsOf 回落「跟注/弃牌」。只画这一组选项按钮，
+    // 不再额外写死「跟注/弃牌」两按钮——否则两套按钮重叠且 options 按钮没 tag。
     W.text(g, '你的判断是？', 48, 294, { size: theme.font.md, weight: '600', color: C.gold });
-    W.button(g, hit, {
-      x: 160, y: 282, w: 140, h: 38, label: '跟注', variant: 'green',
-      onClick: () => { if (!this.choice) this.choice = 'call'; }
-    });
-    W.button(g, hit, {
-      x: 316, y: 282, w: 140, h: 38, label: '弃牌', variant: 'danger',
-      onClick: () => { if (!this.choice) this.choice = 'fold'; }
-    });
     const opts = optionsOf(p);
     const bw = opts.length > 2 ? 120 : 140;
     opts.forEach((o, i) => {
       W.button(g, hit, {
         x: 160 + i * (bw + 12), y: 282, w: bw, h: 38, label: o.label,
-        variant: i === 0 ? 'green' : 'gold',
+        // 选中后高亮为 primary，未选中时保持首项绿、其余金以区分语义；
+        // onClick 仍受 `!this.choice` 门控——选中后再点不改变 choice。
+        variant: this.choice === o.action ? 'primary'
+          : (i === 0 ? 'green' : 'gold'),
+        tag: 'puzzle:answer',
         onClick: () => { if (!this.choice) this.choice = o.action; }
       });
     });
