@@ -1,24 +1,22 @@
 {
-  "name": "game-theory-miniprogram",
+  "name": "game-theory-minigame",
   "version": "0.1.0",
-  "description": "概率与博弈小程序 — 好友房 + AI 对战，含边池结算与牌力分析",
+  "description": "概率与博弈微信小游戏 — Canvas 2D + 场景栈架构，好友房 + AI 对战，含边池与牌力分析",
   "private": true,
   "scripts": {
     "pack": "node pack.js",
     "upload": "node upload.js",
     "preview": "node upload.js --preview",
-    "test": "node tests/test-core.js && node tests/test-miniprogram-logic.js && node tests/test-cards.js && node tests/test-cloud-integration.js && node tests/test-index-logic.js && node tests/test-room-sync.js && node tests/test-sdk-load.js && node tests/test-store-seat-gap.js && node scripts/check-js-syntax.js && node scripts/check-wxml.js && node scripts/check-pack-rules.js && node scripts/check-cloud-migration.js && node scripts/visual/selftest.js",
+    "test": "node tests/test-core.js && node tests/test-minigame-runtime.js && node tests/test-cards.js && node tests/test-cloud-integration.js && node tests/test-room-sync.js && node tests/test-sdk-load.js && node tests/test-store-seat-gap.js && node scripts/check-js-syntax.js && node scripts/check-minigame.js && node scripts/check-pack-rules.js && node scripts/check-cloud-migration.js",
     "test:engine": "node tests/test-core.js",
+    "test:runtime": "node tests/test-minigame-runtime.js",
     "test:cards": "node tests/test-cards.js",
-    "test:wxml": "node scripts/check-wxml.js",
-    "test:pack": "node scripts/check-pack-rules.js",
-    "test:mp": "node tests/test-miniprogram-logic.js",
     "test:cloud": "node tests/test-cloud-integration.js",
     "test:sdk": "node tests/test-sdk-load.js",
     "test:stores": "node tests/test-store-seat-gap.js",
-    "visual": "node scripts/visual/run.js && node scripts/visual/compare.js",
-    "visual:render": "node scripts/visual/run.js",
-    "visual:update": "node scripts/visual/run.js && node scripts/visual/compare.js --update"
+    "test:minigame": "node scripts/check-minigame.js",
+    "test:pack": "node scripts/check-pack-rules.js",
+    "test:mp": "node tests/test-minigame-runtime.js"
   },
   "devDependencies": {
     "miniprogram-ci": "^2.1.0",

@@ -1,0 +1,188 @@
+/**
+ * 场景栈与主循环（替代小程序的 Page 路由体系）
+ *
+ * 页面概念在小游戏中不存在：首页、牌桌、战绩、复盘、每日一题都是 Scene。
+ * 路由统一由 SceneManager 管理，共享 `router` 上下文注入每个场景，
+ * 使其不直接依赖全局 wx 或场景栈实现（便于单测）。
+ */
+const env = require('./env');
+const theme = require('./theme');
+
+class Scene {
+  constructor(router) {
+    this.router = router;
+    this.params = {};
+    this.createdAt = Date.now();
+  }
+
+  onEnter(params) { this.params = params || {}; }
+  onExit() {}
+  update(dt) {}
+  draw(g) {}
+  onBack() { this.router.back(); }
+}
+
+class SceneManager {
+  constructor(view, input, options) {
+    this.view = view;
+    this.input = input;
+    this.app = env.installAppShim();
+    this.input._sceneBack = () => this.back();
+    this.stack = [];
+    this.running = false;
+    this.lastTs = 0;
+    this.toastText = '';
+    this.toastUntil = 0;
+    this.shared = (options && options.shared) || {};
+
+    this.router = {
+      _manager: this,
+      app: this.app,
+      env,
+      shared: this.shared,
+      push: (SceneClass, params) => this.push(SceneClass, params),
+      replace: (SceneClass, params) => this.replace(SceneClass, params),
+      back: result => this.back(result),
+      reLaunch: (SceneClass, params) => this.reLaunch(SceneClass, params),
+      current: () => this.current(),
+      toast: (msg, icon) => this.toast(msg, icon),
+      confirm: (title, content, ok, cancel) => env.confirm(title, content, ok, cancel),
+      prompt: (title, value, placeholder, max) => env.prompt(title, value, placeholder, max),
+      actionSheet: list => env.actionSheet(list),
+      showLoading: title => env.showLoading(title),
+      hideLoading: () => env.hideLoading(),
+      vibrate: heavy => env.vibrate(heavy),
+      setClipboard: text => env.setClipboard(text)
+    };
+
+    const wx = env.getWx();
+    if (wx && wx.onWindowResize) {
+      wx.onWindowResize(() => this.view.resize());
+    }
+  }
+
+  current() {
+    const top = this.stack[this.stack.length - 1];
+    return top ? top.scene : null;
+  }
+
+  toast(msg, icon) {
+    env.showToast(msg, icon);
+    this.toastText = String(msg || '');
+    this.toastUntil = Date.now() + 1800;
+  }
+
+  _enter(SceneClass, params) {
+    const scene = new SceneClass(this.router);
+    scene.onEnter(params || {});
+    this.stack.push({ scene, params: params || {} });
+    return scene;
+  }
+
+  push(SceneClass, params) {
+    return this._enter(SceneClass, params);
+  }
+
+  replace(SceneClass, params) {
+    if (this.stack.length) {
+      const top = this.stack.pop();
+      top.scene.onExit();
+    }
+    return this._enter(SceneClass, params);
+  }
+
+  back(result) {
+    const currentTop = this.stack[this.stack.length - 1];
+    if (currentTop && currentTop.scene && typeof currentTop.scene.beforeBack === 'function'
+      && currentTop.scene.beforeBack() === false) return false;
+    if (this.stack.length <= 1) return false;
+    const top = this.stack.pop();
+    top.scene.onExit();
+    const prev = this.current();
+    if (prev && typeof prev.onResume === 'function') prev.onResume(result);
+    return true;
+  }
+
+  reLaunch(SceneClass, params) {
+    while (this.stack.length) this.stack.pop().scene.onExit();
+    return this._enter(SceneClass, params);
+  }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.lastTs = Date.now();
+    const loop = ts => {
+      if (!this.running) return;
+      const now = typeof ts === 'number' ? ts : Date.now();
+      const dt = Math.min(0.05, Math.max(0, (now - this.lastTs) / 1000));
+      this.lastTs = now;
+      this.step(dt);
+      schedule(loop);
+    };
+    schedule(loop);
+  }
+
+  stop() {
+    this.running = false;
+  }
+
+  /** 单帧推进（单测可直接调用） */
+  step(dt) {
+    this.input.resetHits();
+    const scene = this.current();
+    if (scene) {
+      if (typeof scene.update === 'function') scene.update(dt || 0);
+      const g = this.view.beginFrame();
+      if (g) {
+        if (typeof scene.draw === 'function') scene.draw(g);
+        this._drawToast(g);
+      }
+      this.view.endFrame();
+    }
+  }
+
+  _drawToast(g) {
+    if (!this.toastText || Date.now() > this.toastUntil) return;
+    const c = theme.color;
+    const text = this.toastText;
+    g.save();
+    g.font = `600 13px ${theme.font.family}`;
+    const w = Math.min(500, Math.max(120, g.measureText(text).width + 36));
+    const x = (this.view.designW - w) / 2;
+    const y = this.view.designH - 74;
+    g.fillStyle = 'rgba(6, 16, 13, 0.92)';
+    g.strokeStyle = c.panelBorder;
+    g.lineWidth = 1;
+    roundRectPath(g, x, y, w, 36, 18);
+    g.fill();
+    g.stroke();
+    g.fillStyle = c.text;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, this.view.designW / 2, y + 18);
+    g.restore();
+  }
+}
+
+function schedule(fn) {
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fn);
+  else setTimeout(() => fn(Date.now()), 16);
+}
+
+function roundRectPath(g, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + rr, y);
+  g.lineTo(x + w - rr, y);
+  g.arcTo(x + w, y, x + w, y + rr, rr);
+  g.lineTo(x + w, y + h - rr);
+  g.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+  g.lineTo(x + rr, y + h);
+  g.arcTo(x, y + h, x, y + h - rr, rr);
+  g.lineTo(x, y + rr);
+  g.arcTo(x, y, x + rr, y, rr);
+  g.closePath();
+}
+
+module.exports = { Scene, SceneManager, roundRectPath };

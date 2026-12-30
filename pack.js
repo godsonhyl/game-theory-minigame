@@ -1,5 +1,5 @@
 /**
- * 打包脚本：把小程序代码打成可分发 zip
+ * 打包脚本：把微信小游戏代码打成可分发 zip
  *
  * 用途：
  *   1. 交付给其他开发者（对方导入即可运行）
@@ -7,7 +7,7 @@
  *   3. 上传前体积复核
  *
  * 用法：node pack.js
- * 产物：dist/game-theory-miniprogram-0.1.0.zip
+ * 产物：dist/game-theory-minigame-0.1.0.zip
  *
  * 实现说明：自实现 zip 写入（zlib deflateRaw + CRC32），
  * 不依赖系统 tar / 第三方压缩库，避免 Windows 下的 execSync EBUSY 问题。
@@ -17,16 +17,14 @@ const path = require('path');
 const zlib = require('zlib');
 const RULES = require('./scripts/pack-rules');
 
-const SRC = path.join(__dirname, 'miniprogram');
+const SRC = __dirname;                 // 小游戏工程根 = 仓库根
 const DIST = path.join(__dirname, 'dist');
 const VERSION = '0.1.0';
-const ZIP_NAME = `game-theory-miniprogram-${VERSION}.zip`;
+const ZIP_NAME = `game-theory-minigame-${VERSION}.zip`;
 
 // 排除清单单一来源：scripts/pack-rules.js（pack.js / upload.js /
 // project.config.json 三处共用，check-pack-rules.js 校验无漂移）。
-// miniprogram/ 下无 package.json / node_modules（2026-10-17 30fe664 已移除
-// 「npm 依赖 + 构建 npm」形态）：云 SDK 以内联源码方式放在
-// miniprogram/utils/vendor/，clone 即可上传，无需「构建 npm」步骤。
+// 云 SDK 内联在 logic/utils/vendor/，clone 即可上传，无需「构建 npm」。
 const EXCLUDE_RULES = RULES;
 
 /* ============================================================
@@ -148,49 +146,45 @@ function main() {
   console.log('概率与博弈 · 打包');
   console.log('='.repeat(54));
 
-  if (!fs.existsSync(SRC)) {
-    console.error('未找到 miniprogram 目录');
+  // 小游戏入口与引擎完整性校验：缺失必须阻断打包
+  const required = [
+    'game.js', 'game.json', 'project.config.json',
+    'core/poker-core.js', 'logic/core/poker-core.js',
+    'src/main.js', 'src/runtime/scene.js',
+    'src/scenes/home.js', 'src/scenes/table.js',
+    'src/scenes/profile.js', 'src/scenes/replay.js', 'src/scenes/puzzle.js',
+    'logic/utils/vendor/workbuddy-cloud-sdk.js'
+  ];
+  const missing = required.filter(f => !fs.existsSync(path.join(SRC, f)));
+  if (missing.length) {
+    console.error('\n✗ 以下小游戏必需文件缺失，拒绝打包：\n  ' + missing.join('\n  '));
     process.exit(1);
   }
-
-  // 引擎完整性校验：引擎是核心，缺失必须阻断打包
-  const coreFile = path.join(SRC, 'core', 'poker-core.js');
-  if (!fs.existsSync(coreFile)) {
-    console.error('\n✗ 缺少 core/poker-core.js，核心引擎不存在，拒绝打包');
+  const gameJson = JSON.parse(fs.readFileSync(path.join(SRC, 'game.json'), 'utf8'));
+  const projCfg = JSON.parse(fs.readFileSync(path.join(SRC, 'project.config.json'), 'utf8'));
+  if (projCfg.compileType !== 'game' || gameJson.deviceOrientation !== 'landscape') {
+    console.error('\n✗ game.json / project.config.json 不是横屏小游戏配置，拒绝打包');
     process.exit(1);
   }
 
   const files = collect(SRC);
   const total = files.reduce((s, f) => s + f.size, 0);
-  const LIMIT = 2 * 1024 * 1024;
+  const LIMIT = 4 * 1024 * 1024;
 
-  console.log('源目录  : miniprogram/');
+  console.log('源目录  : ./（小游戏工程根）');
   console.log('文件数  : ' + files.length);
   console.log('总体积  : ' + (total / 1024).toFixed(1) + ' KB');
-  console.log('包体积  : ' + (total / 1024 / 1024).toFixed(2) + ' MB / 2.00 MB' +
+  console.log('包体积  : ' + (total / 1024 / 1024).toFixed(2) + ' MB / 4.00 MB' +
     (total < LIMIT ? '  ✓ 合规' : '  ✗ 超限'));
   console.log('-'.repeat(54));
 
   if (total >= LIMIT) {
-    console.error('\n包体积超出小程序主包 2MB 限制，打包中止。');
-    console.error('建议：把非核心页面拆为分包，或将大资源移至 CDN。');
+    console.error('\n包体积超出微信小游戏主包 4MB 限制，打包中止。');
+    console.error('建议：检查是否误包含非运行资产，或将资源外置 CDN。');
     process.exit(1);
   }
 
-  // 必需的页面四件套
-  const appJson = JSON.parse(fs.readFileSync(path.join(SRC, 'app.json'), 'utf8'));
-  const missing = [];
-  appJson.pages.forEach(p => {
-    ['js', 'json', 'wxml', 'wxss'].forEach(ext => {
-      const f = path.join(SRC, p + '.' + ext);
-      if (!fs.existsSync(f)) missing.push(p + '.' + ext);
-    });
-  });
-  if (missing.length) {
-    console.error('\n✗ 以下页面文件缺失，拒绝打包：\n  ' + missing.join('\n  '));
-    process.exit(1);
-  }
-  console.log('✓ 页面完整性检查通过（' + appJson.pages.length + ' 个页面）');
+  console.log('✓ 小游戏入口 / 引擎 / 场景完整性检查通过（' + required.length + ' 项必需文件）');
 
   // 生成 zip
   if (!fs.existsSync(DIST)) fs.mkdirSync(DIST);
@@ -200,7 +194,7 @@ function main() {
   // 编辑器/工具仍可能把**工作区**写成 CRLF，而打包读的正是工作区文件。
   // 后果：包内行尾与仓库不一致，任何后续 diff 都会整片红，且难以判断是真改动还是行尾。
   // 也在此顺带去掉 BOM —— wcc 对 BOM 比对 CRLF 更敏感。
-  const TEXT_EXT = new Set(['.js', '.json', '.wxml', '.wxss', '.wxs', '.ts']);
+  const TEXT_EXT = new Set(['.js', '.json', '.ts']);
   let normalized = 0, strippedBom = 0;
   const entries = files.map(f => {
     let data = fs.readFileSync(f.full);
@@ -239,8 +233,8 @@ function main() {
   console.log('');
   console.log('使用方式：');
   console.log('  1. 解压 zip');
-  console.log('  2. 微信开发者工具 →「导入项目」→ 选择解压后的目录');
-  console.log('  3. 填入你的 AppID → 开始开发');
+  console.log('  2. 微信开发者工具 →「导入项目」→ 项目类型选「小游戏」→ 选择解压目录');
+  console.log('  3. AppID: ' + projCfg.appid + ' → 开始开发');
   console.log('='.repeat(54) + '\n');
 }
 

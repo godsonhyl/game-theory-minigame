@@ -38,8 +38,8 @@
  */
 const path = require('path');
 const Module = require('module');
-// 测试统一放 tests/，小程序源码在 miniprogram/（MP 是源码根）
-const MP = path.join(__dirname, '..', 'miniprogram');
+// 测试统一放 tests/，小程序源码在 logic/（MP 是源码根）
+const MP = path.join(__dirname, '..', 'logic');
 
 let passes = 0;
 const failures = [];
@@ -675,25 +675,12 @@ Module.prototype.require = origRequire;
   }
 
   const fs = require('fs');
-  const indexWxml = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.wxml'), 'utf8');
-  const indexJs = fs.readFileSync(path.join(MP, 'pages', 'index', 'index.js'), 'utf8');
-  ok(indexWxml.indexOf('cards-add') >= 0, '首页房卡区有「+」入口');
-  ok(indexWxml.indexOf('bindtap="onCardsTap"') >= 0, '房卡可点（onCardsTap）');
-  ok(indexWxml.indexOf('获取房卡') >= 0, '存在「获取房卡」弹窗');
-  ok(indexWxml.indexOf('onClaimDaily') >= 0 && indexWxml.indexOf('onClaimHands') >= 0,
-    '弹窗内每日领取与对局奖励按钮均已绑定');
-  ok(indexWxml.indexOf('不消耗房卡') >= 0, '弹窗说明加入好友房不消耗房卡');
-  ok(indexJs.indexOf('onJoinFromCards') >= 0, '弹窗内「去加入」有对应处理');
-  ok(indexJs.indexOf("confirmText: '去领卡'") >= 0 && indexJs.indexOf("cancelText: 'AI 桌'") >= 0,
-    '房卡不足弹窗给出「去领卡 / AI 桌」两条出路');
-  ok(indexJs.indexOf('去领卡') >= 0 && '去领卡'.length <= 4 && 'AI 桌'.length <= 4,
-    '弹窗按钮文案 ≤ 4 字（超长真机静默失败）');
-
-  /* ---------- index.js 领取 handler 据真实契约改判 gained>0（非 ok） ---------- */
-  // 真实 rpc：已领过/不足都返回 ok:true,gained:0；handler 必须看 gained 提示，
-  // 否则会给已领用户 toast「+0 张房卡」。onClaimDaily/onClaimHands 都含「!r.ok || !r.gained」。
-  ok(indexJs.indexOf('!r.ok || !r.gained') >= 0,
-    'index.js 领取 handler 判据含「!r.ok || !r.gained」（按真实契约看 gained）');
+  const homeJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'scenes', 'home.js'), 'utf8');
+  ok(homeJs.indexOf('领取每日房卡') >= 0, '小游戏首页设置菜单有「领取每日房卡」入口');
+  ok(homeJs.indexOf('claimDailyCards()') >= 0, '小游戏首页调用云端每日领取 rpc');
+  ok(homeJs.indexOf('创建好友房') >= 0 && homeJs.indexOf('输入房号加入') >= 0,
+    '小游戏首页提供建房与加房入口');
+  ok(homeJs.indexOf('无充值、无房卡买卖') >= 0, '小游戏首页展示合规提示');
 
   /* ---------- 战绩深化图表（方向 A）纯函数单测 ---------- */
   const chartStats = require(path.join(MP, 'utils', 'chart-stats'));

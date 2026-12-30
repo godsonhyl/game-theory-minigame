@@ -22,7 +22,7 @@
  * handNo/sb/bb/board，可选 seatOf）。store 层「只存不判」，结算态字段由本测试直接给定。
  */
 const path = require('path');
-const MP = path.join(__dirname, '..', 'miniprogram');
+const MP = path.join(__dirname, '..', 'logic');
 
 let passes = 0;
 const failures = [];

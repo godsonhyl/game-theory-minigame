@@ -24,7 +24,7 @@ const ROOT = path.join(__dirname, '..');
 // 应用被整体替换过一次（2026-10-17），写死会让本脚本打印的验证 SQL 一直指向
 // 已废弃的旧应用 —— 对着错的应用验证，结论再漂亮也是假的。
 const cloudSrc = (() => {
-  try { return fs.readFileSync(path.join(ROOT, 'miniprogram/utils/cloud.js'), 'utf8'); }
+  try { return fs.readFileSync(path.join(ROOT, 'logic/utils/cloud.js'), 'utf8'); }
   catch (e) { return ''; }
 })();
 const APP_ID = (cloudSrc.match(/wbpk_([A-Za-z0-9]+)_/) || [])[1] || '';
@@ -34,7 +34,7 @@ let passes = 0;
 const ok = (cond, label) => { if (cond) passes++; else failures.push(label); };
 
 /* ---------- 1) 提取 auth.js 实际调用的 rpc 名 ---------- */
-const authPath = path.join(ROOT, 'miniprogram/utils/auth.js');
+const authPath = path.join(ROOT, 'logic/utils/auth.js');
 const authSrc = fs.readFileSync(authPath, 'utf8');
 const called = [];
 // 提取正则曾经的盲区（2026-10-19 修复）：auth.js 里 rpc 调用有两种形态——
@@ -137,7 +137,7 @@ if (showSql) {
   const fns = [...new Set(called)].sort();
   console.log('\n' + '-'.repeat(62));
   console.log('待在云端执行的验证 SQL（应用 ' +
-    (APP_ID || '见 miniprogram/utils/cloud.js 的 publishableKey') + '）');
+    (APP_ID || '见 logic/utils/cloud.js 的 publishableKey') + '）');
   console.log('-'.repeat(62));
   console.log('\n-- 1) 函数是否真的存在（应看到 ' + fns.length + ' 行，prosecdef 全 true）');
   console.log("SELECT p.proname AS fn, pg_get_function_identity_arguments(p.oid) AS args,");

@@ -2,10 +2,10 @@
  * 验证云 SDK 的小程序产物可正常加载
  * （只验证模块解析与导出形状，不发起真实网络请求）
  *
- * 2026-10-17 起 SDK 以构建产物内联（miniprogram/utils/vendor/workbuddy-cloud-sdk.js），
+ * 2026-10-17 起 SDK 以构建产物内联（logic/utils/vendor/workbuddy-cloud-sdk.js），
  * 与小程序运行时加载的是同一份文件——不再依赖 node_modules / 「构建 npm」。
  */
-const SDK = '../miniprogram/utils/vendor/workbuddy-cloud-sdk';
+const SDK = '../logic/utils/vendor/workbuddy-cloud-sdk';
 let pass = 0;
 const fails = [];
 function ok(c, l) { if (c) pass++; else fails.push(l); }
@@ -13,9 +13,9 @@ function ok(c, l) { if (c) pass++; else fails.push(l); }
 const m = require(SDK);
 
 ok(typeof m.createMiniProgramWorkBuddyCloud === 'function',
-  '/miniprogram 导出 createMiniProgramWorkBuddyCloud 工厂函数');
+  '/logic 导出 createMiniProgramWorkBuddyCloud 工厂函数');
 ok(m.createWorkBuddyCloud === undefined,
-  '小程序子路径不暴露 web 根入口工厂（应改用 /miniprogram）');
+  '小程序子路径不暴露 web 根入口工厂（应改用 /logic）');
 
 // 用 mock 的 wx 构造客户端，验证初始化能走通
 const calls = [];

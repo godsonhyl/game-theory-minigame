@@ -1,0 +1,8 @@
+{
+  "deviceOrientation": "landscape",
+  "showStatusBar": false,
+  "resizable": true,
+  "networkTimeout": {
+    "request": 15000
+  }
+}

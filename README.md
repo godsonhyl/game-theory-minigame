@@ -1,4 +1,6 @@
-# 概率与博弈小程序 · 工程方案与合规说明
+> **2026-12-30 架构更新**：本项目已重构为**微信小游戏**（`compileType: "game"`，AppID `wxab8e179de884e6b6`，横屏 Canvas 2D + 场景栈）。小游戏工程根即仓库根：`game.js` / `game.json` / `src/`，纯逻辑复用层为 `logic/`（原 `miniprogram/utils`），引擎为 `core/poker-core.js`。下述合规分析、引擎原理、服务端化蓝图与上线清单均继续有效；「小程序」字样在涉及平台提审流程处按「小游戏」理解，旧页面实现细节见 `docs/legacy/CLAUDE-miniprogram.md`。
+
+# 概率与博弈 · 微信小游戏工程方案与合规说明
 
 > 本文档配合 `core/poker-core.js`（已验证的纯逻辑引擎）与 `prototype/index.html`（可玩原型）使用。
 > **请先读第 0 章**——它决定这个项目能不能做，比技术选型重要得多。

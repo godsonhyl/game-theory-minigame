@@ -1,48 +1,41 @@
 {
-  "miniprogramRoot": "miniprogram/",
-  "compileType": "miniprogram",
-  "appid": "wxf69fc1a7350e6dc1",
-  "projectname": "game-theory-demo",
+  "compileType": "game",
+  "appid": "wxab8e179de884e6b6",
+  "projectname": "game-theory-minigame",
   "libVersion": "3.5.5",
-
+  "miniprogramRoot": "./",
   "setting": {
     "urlCheck": false,
     "es6": true,
     "enhance": true,
-    "postcss": true,
     "minified": true,
-    "minifyWXSS": true,
-    "minifyWXML": true,
-    "showShadowRootInWxmlPanel": true,
-    "useCompilerPlugins": false,
     "ignoreUploadUnusedFiles": true,
     "packNpmManually": false,
     "packNpmRelationList": [],
-    "coverView": true,
-    "lazyloadPlaceholderEnable": false,
-    "useStaticServer": false,
     "checkInvalidKey": true,
     "disableUseStrict": false,
-    "condition": true
+    "useCompilerPlugins": false
   },
-
   "packOptions": {
     "ignore": [
+      { "type": "folder", "value": ".git" },
+      { "type": "folder", "value": "node_modules" },
+      { "type": "folder", "value": "dist" },
+      { "type": "folder", "value": "preview" },
+      { "type": "folder", "value": "docs" },
+      { "type": "folder", "value": "tests" },
+      { "type": "folder", "value": "scripts" },
+      { "type": "folder", "value": "prototype" },
+      { "type": "folder", "value": "migrations" },
       { "type": "file", "value": "package.json" },
       { "type": "file", "value": "package-lock.json" },
-      { "type": "folder", "value": "node_modules" },
-      { "type": "folder", "value": "dist" }
+      { "type": "file", "value": "pack.js" },
+      { "type": "file", "value": "upload.js" },
+      { "type": "file", "value": "README.md" },
+      { "type": "file", "value": "CLAUDE.md" },
+      { "type": "file", "value": ".gitignore" },
+      { "type": "file", "value": ".gitattributes" }
     ],
     "include": []
-  },
-
-  "condition": {
-    "miniprogram": {
-      "list": [
-        { "name": "首页", "pathName": "pages/index/index", "query": "", "scene": null },
-        { "name": "牌桌（AI 对战）", "pathName": "pages/table/table", "query": "mode=ai", "scene": null },
-        { "name": "我的战绩", "pathName": "pages/profile/profile", "query": "", "scene": null }
-      ]
-    }
   }
 }

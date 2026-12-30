@@ -39,9 +39,12 @@ function collect(dir, acc) {
 }
 
 const targets = [];
-collect(path.join(ROOT, 'miniprogram'), targets);
+collect(path.join(ROOT, 'src'), targets);
+collect(path.join(ROOT, 'logic'), targets);
 collect(path.join(ROOT, 'core'), targets);
 collect(path.join(ROOT, 'tests'), targets);
+collect(path.join(ROOT, 'scripts'), targets);
+['game.js', 'pack.js', 'upload.js'].forEach(f => targets.push(path.join(ROOT, f)));
 
 targets.sort().forEach(full => {
   const rel = path.relative(ROOT, full).replace(/\\/g, '/');

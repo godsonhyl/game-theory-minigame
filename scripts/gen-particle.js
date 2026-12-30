@@ -1,7 +1,7 @@
 /**
  * 生成牌桌氛围特效用的粒子贴图（唯一引入的资源，评审 2026-10-15 设计文档 §2.2）。
  *
- * 产出 miniprogram/assets/spark.png：48×48 RGBA，金色柔光，中心亮边缘透明，
+ * 产出 logic/assets/spark.png：48×48 RGBA，金色柔光，中心亮边缘透明，
  * 供赢牌星光粒子动画做 background-image（CSS animation 驱动位移，不逐帧 JS）。
  * 体积 < 2KB，包体积红线 2MB 余量充足（当前包 ~883KB）。
  *
@@ -59,7 +59,7 @@ ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
 const idat = zlib.deflateSync(raw, { level: 9 });
 const png = Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
 
-const outDir = path.join(__dirname, '..', 'miniprogram', 'assets');
+const outDir = path.join(__dirname, '..', 'logic', 'assets');
 if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 const out = path.join(outDir, 'spark.png');
 fs.writeFileSync(out, png);

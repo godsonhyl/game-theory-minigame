@@ -1,0 +1,96 @@
+/**
+ * 每日一题场景（替代 pages/puzzle）
+ *
+ * 纯教学：事后静态局面 + 胜率/赔率计算，不走 advise()（合规硬约束）。
+ * 题库与 P.quickEquity 全部复用 logic/ 下的已验证模块。
+ */
+const { Scene } = require('../runtime/scene');
+const theme = require('../runtime/theme');
+const W = require('../ui/widgets');
+const P = require('../../logic/core/poker-core.js');
+const { PUZZLES, puzzleForDate } = require('../../logic/utils/puzzles');
+
+const C = theme.color;
+
+class PuzzleScene extends Scene {
+  onEnter(params) {
+    super.onEnter(params);
+    this.puzzle = params.puzzle || puzzleForDate() || PUZZLES[0];
+    this.index = Math.max(0, PUZZLES.findIndex(p => p.id === this.puzzle.id));
+    this.choice = null;
+    this.equity = this._computeEquity();
+  }
+
+  _computeEquity() {
+    try {
+      const s = this.puzzle.setup;
+      return P.quickEquity(s.myHole, s.board, s.opponents || 1, 400);
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  _next() {
+    this.index = (this.index + 1) % PUZZLES.length;
+    this.puzzle = PUZZLES[this.index];
+    this.choice = null;
+    this.equity = this._computeEquity();
+  }
+
+  draw(g) {
+    const hit = this.router._manager.input;
+    W.beginFrame(hit);
+    W.topBar(g, hit, '每日一题 · 概率练习', { right: '换一题', onRight: () => this._next() });
+
+    const p = this.puzzle;
+    const s = p.setup;
+    const potOdds = s.toCall / Math.max(1, s.pot + s.toCall);
+    const equityPct = Math.round(this.equity * 100);
+    const correct = p.answer.action === this.choice;
+
+    W.panel(g, 24, 60, 878, 348);
+    W.text(g, p.title, 48, 88, { size: theme.font.xl, weight: '700', color: C.gold });
+    W.wrapText(g, p.desc, 48, 116, 830, 20, { size: theme.font.md, color: C.text, maxLines: 3 });
+
+    // 牌面展示
+    const hole = (s.myHole || []).map(id => P.cardToCode(id));
+    const board = (s.board || []).map(id => P.cardToCode(id));
+    W.text(g, '我的底牌', 48, 194, { size: theme.font.sm, color: C.muted });
+    hole.forEach((code, i) => W.card(g, 48 + i * 50, 208, 42, 58, code));
+    W.text(g, '公共牌', 168, 194, { size: theme.font.sm, color: C.muted });
+    board.forEach((code, i) => W.card(g, 168 + i * 50, 208, 42, 58, code));
+
+    W.panel(g, 456, 200, 422, 66, { fill: C.panelLight });
+    W.text(g, `底池 ${s.pot}  ·  需跟注 ${s.toCall}`, 474, 222, { size: theme.font.md, weight: '600' });
+    W.text(g, `蒙特卡洛胜率 ≈ ${equityPct}%   /   底池赔率 ≈ ${Math.round(potOdds * 100)}%`,
+      474, 248, { size: theme.font.sm, color: equityPct >= Math.round(potOdds * 100) ? C.green : C.red });
+
+    // 选择
+    W.text(g, '你的判断是？', 48, 294, { size: theme.font.md, weight: '600', color: C.gold });
+    W.button(g, hit, {
+      x: 160, y: 282, w: 140, h: 38, label: '跟注', variant: 'green',
+      onClick: () => { if (!this.choice) this.choice = 'call'; }
+    });
+    W.button(g, hit, {
+      x: 316, y: 282, w: 140, h: 38, label: '弃牌', variant: 'danger',
+      onClick: () => { if (!this.choice) this.choice = 'fold'; }
+    });
+
+    if (this.choice) {
+      W.panel(g, 480, 282, 398, 104, {
+        fill: 'rgba(8,20,16,0.95)', stroke: correct ? C.green : C.red
+      });
+      W.text(g, (correct ? '判断正确！' : '再看一眼：') + (p.answer.action === 'call' ? '推荐跟注' : '推荐弃牌'),
+        496, 302, { size: theme.font.md, weight: '700', color: correct ? C.green : C.red });
+      W.wrapText(g, p.answer.reason, 496, 326, 366, 18,
+        { size: theme.font.xs, color: C.text, maxLines: 3 });
+    } else {
+      W.text(g, '提示：胜率高于底池赔率时，长期期望为正', 480, 302, { size: theme.font.sm, color: C.dim });
+    }
+
+    W.text(g, '本题为事后静态局面教学，非对局中的实时行动建议',
+      48, 388, { size: theme.font.xs, color: C.dim });
+  }
+}
+
+module.exports = { PuzzleScene };

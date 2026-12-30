@@ -13,7 +13,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.join(__dirname, '..', 'miniprogram');  // 小程序源码根（测试已统一挪到 tests/）
+const ROOT = path.join(__dirname, '..', 'logic');  // 共享逻辑层（原 miniprogram/utils）
+const GAME_ROOT = path.join(__dirname, '..');      // 小游戏工程根（game.js / src/）
 const read = f => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const has = (f, s) => read(f).indexOf(s) >= 0;
 
@@ -27,23 +28,13 @@ console.log('='.repeat(52));
 console.log('云服务接入自检');
 console.log('='.repeat(52));
 
-/* ---- app.json ---- */
-const appJson = JSON.parse(read('app.json'));
-ok(appJson.lazyCodeLoading === 'requiredComponents',
-  'app.json 开启 lazyCodeLoading = "requiredComponents"');
-console.log('lazyCodeLoading :', appJson.lazyCodeLoading);
-console.log('页面数          :', appJson.pages.length);
-
-let allFiles = true;
-appJson.pages.forEach(p => {
-  ['js', 'json', 'wxml', 'wxss'].forEach(ext => {
-    if (!fs.existsSync(path.join(ROOT, p + '.' + ext))) {
-      allFiles = false;
-      fails.push('缺少页面文件 ' + p + '.' + ext);
-    }
-  });
-});
-ok(allFiles, '所有页面四件套齐全');
+/* ---- 小游戏工程配置（game.json / game.js） ---- */
+const gameJson = JSON.parse(fs.readFileSync(path.join(GAME_ROOT, 'game.json'), 'utf8'));
+const projCfg = JSON.parse(fs.readFileSync(path.join(GAME_ROOT, 'project.config.json'), 'utf8'));
+ok(gameJson.deviceOrientation === 'landscape', 'game.json 配置横屏');
+ok(projCfg.compileType === 'game', 'project.config.json compileType = game');
+ok(fs.existsSync(path.join(GAME_ROOT, 'game.js')), 'game.js 入口存在');
+console.log('compileType     :', projCfg.compileType, '| orientation:', gameJson.deviceOrientation);
 
 /* ---- 隐私清单 ---- */
 // ⚠️ 应用 ID 不能写死：云端应用会被整体替换（2026-10-17 远端就把公钥换过一次，
@@ -60,10 +51,10 @@ ok(!!appId, 'cloud.js 的 publishableKey 可反解出应用 ID（实际 ' + (app
 // tests/fixtures/privacy.json（进版本库），比对永远对着夹具跑；本机若存在按应用
 // 下发的真实清单，再提示与当前应用是否对应（环境提示，不参与断言数）。
 const FIXTURE_PRIV = path.join(__dirname, 'fixtures', 'privacy.json');
-const privFiles = fs.readdirSync(ROOT).filter(f => /^\.wbapp_[A-Za-z0-9]+\.privacy\.json$/.test(f));
+const privFiles = fs.readdirSync(GAME_ROOT).filter(f => /^\.wbapp_[A-Za-z0-9]+\.privacy\.json$/.test(f));
 const curFile = appId ? '.wbapp_' + appId + '.privacy.json' : '';
 const staleFiles = privFiles.filter(f => f !== curFile);
-const localPrivPath = privFiles.indexOf(curFile) >= 0 ? path.join(ROOT, curFile) : '';
+const localPrivPath = privFiles.indexOf(curFile) >= 0 ? path.join(GAME_ROOT, curFile) : '';
 console.log('当前应用        :', appId || '解析失败');
 console.log('本机隐私清单    :', localPrivPath || '未随应用下发（.gitignore 已排除，属正常）');
 if (staleFiles.length) {
@@ -185,7 +176,7 @@ const PRIVACY_MAP = {
 //   WorkBuddy SDK 源码（SDK 内部实现，不代表小程序业务直接调用隐私接口）。
 //   不剥不跳会让 called 集合混入 request/getUserProfile 等假阳性。
 const jsFiles = [];
-(function walk(dir) {
+function walk(dir) {
   fs.readdirSync(dir).forEach(name => {
     if (name === 'node_modules' || name === 'miniprogram_npm' || name === 'vendor') return;
     const full = path.join(dir, name);
@@ -193,7 +184,9 @@ const jsFiles = [];
     if (st.isDirectory()) walk(full);
     else if (name.endsWith('.js')) jsFiles.push(full);
   });
-})(ROOT);
+}
+walk(ROOT);
+walk(path.join(GAME_ROOT, 'src'));
 
 const called = new Set();
 jsFiles.forEach(f => {
@@ -207,16 +200,6 @@ const expectedKeys = new Set();
 called.forEach(api => {
   if (PRIVACY_MAP[api]) expectedKeys.add(PRIVACY_MAP[api]);
 });
-
-// wxml 中的 open-type 也算
-jsFiles.length && fs.readdirSync(path.join(ROOT, 'pages'), { recursive: true })
-  .filter(n => String(n).endsWith('.wxml'))
-  .forEach(n => {
-    const src = fs.readFileSync(path.join(ROOT, 'pages', String(n)), 'utf8');
-    if (src.indexOf('open-type="chooseAvatar"') >= 0) expectedKeys.add('UserInfo');
-    if (src.indexOf('open-type="getPhoneNumber"') >= 0) expectedKeys.add('PhoneNumber');
-    if (/<input[^>]*type="nickname"/.test(src)) expectedKeys.add('UserInfo');
-  });
 
 // 比对源改为仓库夹具（永远存在、进版本库），断言数在 clean checkout 上稳定。
 const declared = (JSON.parse(fs.readFileSync(privPath, 'utf8')) || []).map(x => Object.keys(x)[0]);

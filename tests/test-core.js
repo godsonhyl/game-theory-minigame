@@ -21,13 +21,13 @@ function strictEq(actual, expected, label) {
 }
 const group = t => console.log('  ' + t);
 
-/* ---- 引擎双副本防漂移：小程序内打包的是 miniprogram/core 的副本，必须与根目录一致 ---- */
+/* ---- 引擎双副本防漂移：小程序内打包的是 logic/core 的副本，必须与根目录一致 ---- */
 {
   const fs = require('fs');
   const path = require('path');
   const rootCopy = fs.readFileSync(path.join(__dirname, '..', 'core', 'poker-core.js'), 'utf8');
-  const mpCopy = fs.readFileSync(path.join(__dirname, '..', 'miniprogram', 'core', 'poker-core.js'), 'utf8');
-  ok(rootCopy === mpCopy, '引擎两份副本一致（core/ 与 miniprogram/core/，改引擎必须同步两边）');
+  const mpCopy = fs.readFileSync(path.join(__dirname, '..', 'logic', 'core', 'poker-core.js'), 'utf8');
+  ok(rootCopy === mpCopy, '引擎两份副本一致（core/ 与 logic/core/，改引擎必须同步两边）');
 }
 
 const c = (r, s) => P.cardId(r, s);
