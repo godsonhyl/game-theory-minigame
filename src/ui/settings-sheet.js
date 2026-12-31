@@ -7,6 +7,7 @@
  * 只是把开关搬到 sheets 上，省掉一整屏 Canvas 绘制。
  */
 const { settings } = require('../../logic/utils/settings');
+const sfx = require('../../logic/utils/sfx');
 
 const ITEMS = [
   { key: 'fourColor', label: '四色牌', desc: '黑桃黑 / 红桃红 / 梅花绿 / 方块蓝' },
@@ -16,8 +17,14 @@ const ITEMS = [
   { key: 'aiUnlimited', label: '无限练习', desc: 'AI 桌输光自动补筹（关 = 输光即本桌结束）' }
 ];
 
-function labels(cfg) {
-  return ITEMS.map(it => it.label + '：' + (cfg[it.key] === false ? '关' : '开'));
+function labels(cfg, d) {
+  const info = d || sfx.diag();
+  return ITEMS.map(it => {
+    const off = cfg[it.key] === false;
+    // 音效开着但基础库没有 WebAudio 能力：如实写「设备不支持」，不假装开
+    if (it.key === 'sound' && !off && !info.api) return it.label + '：设备不支持';
+    return it.label + '：' + (off ? '关' : '开');
+  });
 }
 
 /**
@@ -34,6 +41,14 @@ function openTableSettings(router, onSaved) {
       const next = settings.set({ [item.key]: cfg[item.key] === false });
       if (typeof onSaved === 'function') onSaved(next);
       else router.toast(item.label + '：' + (next[item.key] === false ? '关' : '开'));
+      // 打开音效时立刻试听并在需要时提示状态：真机上若一直没听到音效，
+      // 这条提示能区分「开关没开/设备不支持」与「上下文未启动」。
+      if (item.key === 'sound' && next.sound !== false) {
+        sfx.unlock();
+        sfx.play('win');
+        const d = sfx.diag();
+        if (d.api) router.toast(d.state === 'running' ? '音效已开启' : '音效已开启（音频未就绪）');
+      }
       open();
     });
   };

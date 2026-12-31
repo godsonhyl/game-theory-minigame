@@ -63,7 +63,7 @@ npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Ca
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.5.8.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.5.9.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

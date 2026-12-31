@@ -37,6 +37,7 @@
 let ctx = null;          // 懒加载的 WebAudioContext 单例
 let failed = false;      // 创建失败标记（之后不再重试，避免每次 play 都抛错）
 let unlocked = false;    // 是否已被用户手势解锁过（见 unlock）
+let resuming = false;    // resume() 进行中节流：避免每次 play/touch 都重复请求恢复
 
 function ensureCtx() {
   if (ctx) return ctx;
@@ -65,15 +66,26 @@ function unlock() {
   if (!c) return false;
   try {
     if (c.state === 'running') { unlocked = true; return true; }
-    const r = c.resume && c.resume();
-    // resume 返回 Promise（部分基础库）；失败也不阻塞，静默等下一次手势
-    if (r && typeof r.then === 'function') {
-      r.then(() => { unlocked = true; }, () => { /* 仍未解锁，等下次手势 */ });
-    } else {
-      unlocked = true;
-    }
+    unlocked = true;
+    resumeCtx(c);
     return true;
   } catch (e) { return false; }
+}
+
+/** 尝试把 suspended 的上下文拉回 running（节流：同一时刻只发一次 resume，Promise 结束前不重复） */
+function resumeCtx(c) {
+  if (!c || resuming || typeof c.resume !== 'function') return;
+  resuming = true;
+  try {
+    const r = c.resume();
+    // resume 返回 Promise（部分基础库）；失败也不阻塞，静默等下一次手势
+    if (r && typeof r.then === 'function') {
+      r.then(() => { resuming = false; unlocked = true; }, () => { resuming = false; });
+    } else {
+      resuming = false;
+      unlocked = true;
+    }
+  } catch (e) { resuming = false; }
 }
 
 /** 上下文是否可用（用于「音效开关」显示真实状态，而非假装开着） */
@@ -250,17 +262,14 @@ function play(name) {
   if (!c) return;
   const fn = PRESETS[name];
   if (!fn) return;
-  // ⚠️ 不要再用 `if (!c.currentTime) return` 当守卫：
-  // 上下文 suspended 时 currentTime 恒为 0，会把每一次播放都挡掉，
-  // 而这恰恰是「解锁前」的所有播放 —— 于是永远等不到声音，形成死锁。
-  // 这里改为：时钟没走就先尝试解锁并跳过本次（下一帧/下一次手势后再响）。
-  const t0 = c.currentTime || 0;
-  if (!t0) {
-    if (!unlocked) unlock();
-    return;
-  }
+  // ⚠️ 不要再用 currentTime 当守卫：部分真机/基础库上 currentTime 推进滞后
+  // 甚至长期为 0，以它作闸门会把每一次播放都挡掉（真机全部静音的根因）。
+  // 上下文被系统暂停（切后台/来电/尚未授权自动播放）时：先尝试恢复，
+  // 同时照常排程 —— 恢复后节点仍会按当前时钟起播，不再整段丢弃。
   try {
-    fn(c, t0 + 0.01);
+    if (c.state && c.state !== 'running') resumeCtx(c);
+    const base = Number(c.currentTime) || 0;
+    fn(c, base + 0.01);
   } catch (e) { /* 音频通道偶发占用等：本次静默 */ }
 }
 
@@ -274,4 +283,24 @@ function names() {
   return Object.keys(PRESETS);
 }
 
-module.exports = { play, unlock, available, isRunning, has, names };
+/**
+ * 诊断快照（不主动创建上下文，避免非手势创建被锁）：
+ *   api      当前基础库是否提供 createWebAudioContext
+ *   created  是否已创建过上下文
+ *   failed   创建是否失败过
+ *   unlocked 是否经过用户手势解锁
+ *   state    上下文状态（none/running/suspended/closed）
+ *   time     currentTime 秒（未创建 -1）
+ */
+function diag() {
+  let api = false;
+  try { api = typeof wx !== 'undefined' && typeof wx.createWebAudioContext === 'function'; } catch (e) {}
+  if (!ctx) return { api, created: false, failed, unlocked, state: 'none', time: -1 };
+  let state = 'unknown';
+  let time = -1;
+  try { state = ctx.state || 'unknown'; } catch (e) {}
+  try { time = Number(ctx.currentTime) || 0; } catch (e) {}
+  return { api, created: true, failed, unlocked, state, time };
+}
+
+module.exports = { play, unlock, available, isRunning, has, names, diag };

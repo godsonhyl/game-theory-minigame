@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.8',
-  desc: '牌局音效补齐：开池 open / 下注 bet / 跟注 call / 公共牌翻牌转牌河牌 / 轮到我 / 倒计时与超时提示',
+  version: '0.5.9',
+  desc: '修音效真机无声：去掉 currentTime 守卫 + suspended 自动恢复 + 设置里开关音效可试听/看状态',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

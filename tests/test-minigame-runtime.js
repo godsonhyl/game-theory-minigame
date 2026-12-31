@@ -1984,6 +1984,78 @@ pollT._pollFriend().then(async () => {
     }
   }
 
+  /* ---------- 26) 音效播放守卫：currentTime=0 不被挡、suspended 自动恢复 ---------- */
+  {
+    const hadWebAudio = 'createWebAudioContext' in global.wx;
+    const savedWebAudio = global.wx.createWebAudioContext;
+    const ev = { resumes: 0, oscCount: 0, starts: [], rejected: false };
+    const oscNode = {
+      type: '',
+      frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect() {}, disconnect() {},
+      start(t) { ev.oscCount++; ev.starts.push(t); },
+      stop() {}
+    };
+    const gainNode = {
+      gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
+      connect() {}, disconnect() {}
+    };
+    const ctxMock = {
+      state: 'suspended',
+      currentTime: 0,
+      destination: {},
+      createOscillator: () => oscNode,
+      createGain: () => gainNode,
+      resume() {
+        ev.resumes++;
+        this.state = 'running';
+        this.currentTime = 0.5;
+        return Promise.resolve();
+      }
+    };
+    global.wx.createWebAudioContext = () => ctxMock;
+    const sfxPath = require.resolve('../logic/utils/sfx');
+    const prevCached = require.cache[sfxPath];
+    delete require.cache[sfxPath];          // 重新加载以拿到干净的模块状态（ctx=null）
+    const fresh = require('../logic/utils/sfx');
+    try {
+      ok(fresh.diag().api === true && fresh.diag().created === false,
+        'diag：report API 可用且尚未创建上下文（不主动创建）');
+      ok(fresh.unlock() === true && ev.resumes === 1, 'unlock：suspended 上下文触发 resume');
+      await Promise.resolve();             // 让 resume 的 then 落地（resuming 节流复位）
+      ok(fresh.diag().state === 'running', 'unlock 后上下文进入 running');
+
+      // 旧实现 `if (!t0) return` 会在 currentTime===0 时挡掉所有播放（真机静音根因）
+      ctxMock.currentTime = 0;
+      const before26 = ev.oscCount;
+      fresh.play('click');
+      ok(ev.oscCount > before26, 'currentTime 为 0 时 play 仍调度振荡器（不被时钟守卫拦掉）');
+      ok(ev.starts.length > 0 && ev.starts[ev.starts.length - 1] >= 0.01,
+        '排程起始时间不早于 currentTime（base+0.01）');
+
+      // 被系统暂停（切后台/来电）后 play 会尝试恢复
+      ctxMock.state = 'suspended';
+      const rBefore = ev.resumes;
+      fresh.play('click');
+      await Promise.resolve();
+      ok(ev.resumes === rBefore + 1, 'suspended 状态下 play 会主动尝试 resume');
+
+      // resume 被拒绝（无手势）：静默不抛错，不影响牌局
+      ctxMock.state = 'suspended';
+      ctxMock.resume = () => { ev.rejected = true; return Promise.reject(new Error('no gesture')); };
+      let threw26 = false;
+      try { fresh.play('click'); } catch (e) { threw26 = true; }
+      await Promise.resolve();
+      await Promise.resolve();
+      ok(!threw26 && ev.rejected, 'resume 被拒绝时 play 静默不抛错');
+    } finally {
+      delete require.cache[sfxPath];       // 丢弃 mock 实例，避免污染其它引用
+      if (prevCached) require.cache[sfxPath] = prevCached;
+      if (hadWebAudio) global.wx.createWebAudioContext = savedWebAudio;
+      else delete global.wx.createWebAudioContext;
+    }
+  }
+
   report();
 }).catch(e => {
   console.error('异步测试段异常：', e);
