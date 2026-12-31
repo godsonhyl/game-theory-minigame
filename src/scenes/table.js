@@ -126,18 +126,45 @@ class TableScene extends Scene {
     // 高光：连胜计数 + 本手高光（结算面板/飘字用）
     this.winStreak = 0;
     this.highlight = null;
+    // 高光幂等位：本手已在 _onHandEnd 落高光时记录 handNo，_sngCheckFinalize
+    // 夺冠分支据此跳过重复的 sng_win 入档（一手只存一条高光）。
+    this._highlightHandNo = 0;
     // 快捷聊天气泡：{ seat, text, till }
     this.bubbles = [];
+    // 好友端镜像远端行动截止时间戳（房主广播 turnDeadline）；0 = 无倒计时
+    this.remoteDeadline = 0;
+    // SNG 涨盲封顶标记：bb 到达 sngBlindCap() 后置 true，之后不再涨盲、只 toast 一次。
+    this.sngBlindCapped = false;
+    // 进度恢复 SNG 期间置 true：startGame 里的淘汰记账只写状态不播报/不终局
+    // （名次表真正的存档真值由 _applyRestoreSng 覆盖回来，见 onEnter）。
+    this._restoringSng = false;
 
     if (this.mode === 'friend') {
       this._enterFriend();
     } else {
       this.restore = params.restore || null;      // 断线恢复的进度存档（首页「继续」入口）
+      // 进度恢复：在 _buildGame / startGame 之前把存档里的 sb/bb/buyIn/blindSec/
+      // buyTotal 等基础参数复原，避免 startGame 用默认值覆盖存档（恢复 SNG 时
+      // sngBlindLevel/盲注级才能正确续上）。startGame 会重置 sngPlaces/sngNextPlace
+      // 等 SNG 赛制状态，故 sngPlaces/sngNextPlace 的恢复放到 startGame 之后
+      // （_applyRestoreSng）——startGame 重置后再覆盖，避免被重置回默认值。
+      if (this.restore) this._restoreBaseFields(this.restore);
       this._buildWaitSeats();
       this.game = this._buildGame(this.restore
         ? { stacks: this.restore.players, handNo: this.restore.handNo }
         : null);
+      // SNG 恢复期间 startGame 会先按「重置后的空名次表」跑 _sngDetectEliminations，
+      // 已淘汰座位会被按座位升序重记一遍名次并弹「被淘汰」toast/播音效——这些名次
+      // 紧接着被 _applyRestoreSng 覆盖成存档真值，但 toast/音效是多余的（且名次
+      // 可能报错）。置 _restoringSng 让淘汰记账只写状态、不播报、不终局。
+      if (this.restore && this.sngMode) this._restoringSng = true;
       if (this.quick || this.restore) this.startGame();
+      if (this.restore && this.sngMode) {
+        this._applyRestoreSng(this.restore);
+        this._restoringSng = false;
+        // 存档若已是终局态（存活 <=1，仅损坏/手工存档会出现）补收尾；正常存档存活 >1，此处空转
+        this._sngCheckFinalize();
+      }
       if (this.restore) this.router.toast('已恢复上次牌局：第 ' + (this.restore.handNo || 1) + ' 手');
     }
   }
@@ -170,6 +197,67 @@ class TableScene extends Scene {
 
   _myName() {
     try { return auth.myName('你'); } catch (e) { return '你'; }
+  }
+
+  /**
+   * 统一退出回首页：好友房冷启动后栈深可能只剩 1 层（首页直接被 _enterFriend
+   * 失败路径覆盖掉），router.back() 此时返回 false、什么也不做。退路是
+   * router.reLaunch(HomeScene)，但测试用的 makeRouter 只 stub 了 back、
+   * 没有 reLaunch，因此必须用 `!ok && typeof reLaunch === 'function'`
+   * 守卫——否则在 mock 环境会报 undefined 不是函数。
+   */
+  _exitToHome() {
+    const ok = this.router && typeof this.router.back === 'function' ? this.router.back() : false;
+    if (!ok && this.router && typeof this.router.reLaunch === 'function') {
+      const { HomeScene } = require('./home');
+      this.router.reLaunch(HomeScene);
+    }
+  }
+
+  /**
+   * 进度恢复的基础字段（startGame 之前复原）：sb/bb/buyIn/买入额/涨盲间隔。
+   * SNG 赛制状态（sngPlaces/sngNextPlace/sngBlindLevel/sngBlindAt）由
+   * _applyRestoreSng 在 startGame 之后复原——startGame 会重置它们。
+   */
+  _restoreBaseFields(restore) {
+    if (!restore) return;
+    this.buyIn = Number(restore.buyIn) || this.buyIn;
+    this.sb = Number(restore.sb) || this.sb;
+    this.bb = Number(restore.bb) || this.bb;
+    this.buyTotal = Number(restore.buyTotal) || this.buyIn;
+    if (restore.blindSec != null) {
+      // SNG 涨盲间隔按存档恢复（非 SNG 始终为 0）；下限 30 秒，与 onEnter 口径一致。
+      this.blindSec = this.sngMode ? Math.max(30, Number(restore.blindSec) || SNG_BLIND_SEC) : 0;
+    }
+    if (typeof restore.winStreak === 'number' && restore.winStreak > 0) this.winStreak = restore.winStreak;
+  }
+
+  /**
+   * SNG 赛制状态恢复（startGame 之后调用）。
+   * startGame 开头会把 sngPlaces/sngNextPlace/sngPlacement 重置回初始值，
+   * 所以这些字段必须在 startGame 之后覆盖回来。sngBlindAt 按存档的剩余
+   * 涨盲毫秒数反推：存档时刻 = sngBlindAt + blindSec*1000 - sngBlindLeftMs。
+   *
+   * 已淘汰座位的 sngPlaces 必须恢复，否则 _startHand → _sngDetectEliminations
+   * 会在 startHand 里把 stack<=0 的座位按「sngNextPlace = players.length」重新
+   * 记一遍名次（名次倒着发），覆盖掉存档里的真实淘汰顺序。恢复后 sngNextPlace
+   * 已落在已淘汰名次的下界，_sngDetectEliminations 对已记名次的座位跳过，
+   * 不会重复记。
+   */
+  _applyRestoreSng(restore) {
+    if (!this.sngMode || !restore) return;
+    if (restore.sngPlaces && typeof restore.sngPlaces === 'object') {
+      this.sngPlaces = Object.assign({}, restore.sngPlaces);
+    }
+    if (Number(restore.sngNextPlace) > 0) this.sngNextPlace = Number(restore.sngNextPlace);
+    const lv = Number(restore.sngBlindLevel);
+    if (lv > 0) this.sngBlindLevel = lv;
+    if (this.sngPlaces[0] != null) this.sngPlacement = this.sngPlaces[0];
+    const leftMs = Math.max(0, Number(restore.sngBlindLeftMs) || 0);
+    if (this.blindSec > 0) {
+      // 反推 sngBlindAt 使得下一次到点 ≈ 现在加上剩余时长
+      this.sngBlindAt = Date.now() - (this.blindSec * 1000 - leftMs);
+    }
   }
 
   _buildWaitSeats() {
@@ -205,6 +293,60 @@ class TableScene extends Scene {
   _nextSeq() {
     this._pubSeq = Math.max(Date.now(), (this._pubSeq || 0) + 1);
     return this._pubSeq;
+  }
+
+  /**
+   * 计算房间限时到点时间戳（好友房用）。
+   * 房间行有 created_at 时按它作基（保证房主与好友两端算出的到点一致——
+   * 房主端 Date.now() 入房那一刻与好友端时序上不同步，会导致两边到点差
+   * 几秒甚至几十秒）；无 created_at（旧房 / 兜底）退到 Date.now()。dur<=0
+   * 表示不限时，返回 0。
+   */
+  _computeRoomEndAt(durMin, createdAt) {
+    const mins = Number(durMin) || 0;
+    if (mins <= 0) return 0;
+    const parsed = Date.parse(createdAt);
+    const base = (parsed && parsed > 0) ? parsed : Date.now();
+    return base + mins * 60000;
+  }
+
+  /**
+   * 好友端选座时收集「已占用座位」：所有真人行里 seat>=0 的座位 + 房主
+   * 广播 waiting 状态里机器人占的 1..bots 座位。两者合并后好友端选最小
+   * 空位，避免选到房主加机器人已占的座位（旧实现只看真人行，会撞机器人）。
+   */
+  _usedRoomSeats(rows, hostState) {
+    const used = {};
+    (rows || []).forEach(r => {
+      const s = Number(r && r.seat);
+      if (s >= 0) used[s] = true;
+    });
+    if (hostState && hostState.kind === 'waiting' && Array.isArray(hostState.seats)) {
+      hostState.seats.forEach(s => {
+        const n = Number(s && s.seat);
+        if (n >= 0) used[n] = true;
+      });
+    }
+    return used;
+  }
+
+  /**
+   * 在座人数去重统计（房主开局闸门用）。
+   * 旧实现 `Object.keys(humanSeats).length + this.bots` 会在「真人座位与
+   * 机器人座位重叠」（机器人 1 + 真人入座 1）时把同一座位算两遍，2 人
+   * 实际只有 2 在座却得出 3。用 Set 收敛到唯一座位号，再取 size。
+   */
+  _occupiedCount(humanSeats, bots, seatCount) {
+    const set = new Set();
+    const hs = humanSeats || {};
+    Object.keys(hs).forEach(k => {
+      const s = Number(k);
+      if (hs[k] && s >= 0 && s < seatCount) set.add(s);
+    });
+    // 机器人占 1..min(bots, seatCount-1)（房主永远 0 号位）
+    const bMax = Math.min(Number(bots) || 0, seatCount - 1);
+    for (let i = 1; i <= bMax; i++) set.add(i);
+    return set.size;
   }
 
   /** 下一手手数（房主端 / 好友端 ready_hand 口径共用）：startHand 前的预估值。 */
@@ -277,7 +419,10 @@ class TableScene extends Scene {
       const room = await auth.findRoom(this.room);
       if (!room) {
         this.router.toast('房间不存在或已结束');
-        this.router.back();
+        // 失败路径已置 leaving，避免 router.back() 重入触发 beforeBack 再弹确认
+        // （_enterFriend 失败时栈里可能只有当前场景，back 返回 false 要走 reLaunch）
+        this.leaving = true;
+        this._exitToHome();
         return;
       }
       this.roomOwnerUid = room.owner_id || '';
@@ -294,6 +439,11 @@ class TableScene extends Scene {
         this.bb = 30;
         this.buyTotal = this.buyIn;
       }
+      // 房间限时到点：以房间行 created_at 为基（房主与好友两端算出的到点一致），
+      // 无 created_at 兜底 Date.now()。无 duration（普通玩法）则 roomEndAt=0。
+      this.roomMinutes = Number(room.duration_min) || 0;
+      const endAt = this._computeRoomEndAt(room.duration_min, room.created_at);
+      this.roomEndAt = endAt || 0;
       // 房主权威 = poker_rooms.owner_id；建房/「我的房间」入口会带 host=true，
       // 若运行时能取到当前 uid 则以 owner_id 精确比对为准。
       let uid = '';
@@ -317,7 +467,9 @@ class TableScene extends Scene {
     } catch (e) {
       console.error('[table] 好友房初始化失败', e && e.message);
       this.router.toast('进入房间失败，请检查网络');
-      this.router.back();
+      // 失败路径同样置 leaving 后再 _exitToHome，避免 beforeBack 弹无限确认
+      this.leaving = true;
+      this._exitToHome();
     }
   }
 
@@ -395,12 +547,13 @@ class TableScene extends Scene {
     if (!this.host) {
       // 好友端：确认自己的房间座位号（房主分配或写入 action 时带 seat）
       const me = rows.find(r => this.myUid && r.owner_id === this.myUid);
+      // 房主广播的等待室状态：选座要避开房主加机器人已占的座位，否则会撞座
+      const state0 = roomSync.hostStateOf(rows, this.roomOwnerUid);
       if (me && Number(me.seat) >= 0) {
         this.myRoomSeat = Number(me.seat);
       } else if (me && Number(me.seat) < 0) {
         // 好友入座时 seat=-1；RLS 只能改自己行，因此由好友端自选最小空位
-        const used = {};
-        rows.forEach(r => { if (Number(r.seat) >= 0) used[Number(r.seat)] = true; });
+        const used = this._usedRoomSeats(rows, state0);
         let chosen = -1;
         for (let s = 1; s < this.seatCount; s++) {
           if (!used[s]) { chosen = s; break; }
@@ -417,8 +570,7 @@ class TableScene extends Scene {
         const clash = rows.find(r => r.owner_id !== this.myUid && Number(r.seat) === mySeat &&
           roomSync.isOnline(r, now));
         if (clash && String(this.myUid) > String(clash.owner_id)) {
-          const used = {};
-          rows.forEach(r => { if (Number(r.seat) >= 0) used[Number(r.seat)] = true; });
+          const used = this._usedRoomSeats(rows, state0);
           let chosen = -1;
           for (let s = 1; s < this.seatCount; s++) {
             if (!used[s]) { chosen = s; break; }
@@ -456,7 +608,12 @@ class TableScene extends Scene {
       if (state.kind === 'ended') {
         this.remoteMode = true;
         this.phase = 'result';
-        this.summary = state.summary || (this.game ? this._buildSummary() : null);
+        // 好友端结算数据：优先用房主广播的按座位 summaryBySeat（房主端有完整
+        // 本桌统计），回退到本地 game 现算的合理兜底（不再只照搬房主 summary，
+        // 那是房主自己的数据）。state.roomEndAt 顺带同步。
+        if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
+        this.remoteDeadline = 0;
+        this.summary = this._summaryForGuest(state);
         this._lastAppliedSeq = state.seq;
         return;
       }
@@ -468,6 +625,9 @@ class TableScene extends Scene {
           this.remoteMode = false;
           this.summary = null;
         }
+        // roomEndAt 同步（房主重新计算后广播）。等待室无行动者 → 远端倒计时清零。
+        if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
+        this.remoteDeadline = 0;
         // maxSeats 校正（房主端建/改房间后广播会带上）：好友从分享卡片进来时 URL 不带 max，
         // 默认 6 会让 4 人桌在他那边多画 2 个不存在的空位。校正不丢 myRoomSeat。
         if (state.maxSeats) this.seatCount = Math.min(9, Math.max(2, Number(state.maxSeats) || this.seatCount));
@@ -500,11 +660,20 @@ class TableScene extends Scene {
         this.phase = 'playing';
         this.remoteMode = true;
         if (!this.game) this.game = this._buildGame();
+        // roomEndAt 同步（房主广播），远端行动截止时间戳（turnDeadline）也同步给 update 做倒计时。
+        if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
+        this.remoteDeadline = Number(state.turnDeadline) || 0;
         // diff 驱动的动作标签：loadSnapshot 前缓存上一帧基线，loadSnapshot 后比对
         // 出「谁弃牌/全下/加注/跟注/过牌」。换手/换街则整体清空（无上一帧则清空）。
         const prev = this._remotePrev || null;
         const oldActionSeat = prev ? prev.actionSeat : -1;
+        // 引擎侧（loadSnapshot）会把 snap.log 回填进 game.log（座位号已按镜像重映射），
+        // 好友端在本机用 Date.now() 标记新增日志，使 flashPhase 的脉冲高亮按本机时钟工作
+        // （房主时钟与好友端不同步，不重打时间戳新条目不会闪）。loadSnapshot 生成全新
+        // 对象数组，直接改 game.log 元素安全、不污染 prevLog。
+        const prevLog = (this.game && Array.isArray(this.game.log)) ? this.game.log.slice() : [];
         this.game.loadSnapshot(state.snapshot, this.myRoomSeat, { legal: state.legal });
+        this._markNewRemoteLog(prevLog);
         if (!prev || prev.handNo !== this.game.handNo || prev.street !== this.game.street) {
           this.lastAction = {};
         } else {
@@ -581,6 +750,20 @@ class TableScene extends Scene {
       const snapshot = this.game.snapshot({ showAll: !!this.game.result });
       const legal = this.game.actionSeat >= 0 ? this.game.legalActions(this.game.actionSeat) : null;
       const legalFp = legal ? [legal.seat, legal.toCall, legal.canRaise, legal.canAllIn, legal.minRaiseTo, legal.maxRaiseTo].join(':') : '';
+      // turnDeadline：好友端用它做倒计时。0=无（结算态 / 行动者为 bot 时无意义）。
+      // 轮到本人（actionSeat===0）按本机 turnStart + TICK_MAX；轮到远端好友按
+      // roomSync.ACTION_TIMEOUT_SEC；bot 不传（好友端无 bot 倒计时）。
+      let turnDeadline = 0;
+      if (!this.game.result && this.game.actionSeat >= 0) {
+        if (this.game.actionSeat === 0) {
+          turnDeadline = (this.turnStart || Date.now()) + TICK_MAX * 1000;
+        } else {
+          const ap = this.game.seatOf(this.game.actionSeat);
+          if (ap && ap.isHuman) {
+            turnDeadline = (this.turnStart || Date.now()) + roomSync.SYNC.ACTION_TIMEOUT_SEC * 1000;
+          }
+        }
+      }
       const fp = [
         snapshot.handNo, snapshot.street, snapshot.currentBet, snapshot.pot,
         snapshot.actionSeat, snapshot.sb, snapshot.bb,
@@ -590,32 +773,44 @@ class TableScene extends Scene {
           ':' + (p.hole ? p.hole.join('.') : '')).join('|'),
         snapshot.result ? 'r' + JSON.stringify(snapshot.result.winners) : '',
         snapshot.reveal ? JSON.stringify(snapshot.reveal) : '',
-        legalFp
+        legalFp,
+        // turnStart / turnDeadline 入指纹：新回合 turnStart 刷新后必重发广播，
+        // 否则好友端拿不到新的倒计时；result 时 turnDeadline=0 也会触发一次。
+        this.turnStart || 0, turnDeadline,
+        // roomEndAt 入指纹：限时到点变化时也要广播给好友端同步。
+        this.roomEndAt || 0
       ].join('#');
       if (this._lastPlayFp !== fp) {
         this._lastPlayFp = fp;
         roomSync.publishState(this.room, {
-          kind: 'playing', snapshot, legal, seq: this._nextSeq(), maxSeats: this.seatCount
+          kind: 'playing', snapshot, legal, seq: this._nextSeq(),
+          maxSeats: this.seatCount, turnDeadline, roomEndAt: this.roomEndAt || 0
         }).catch(e => console.error('[table] 广播失败', e && e.message));
       }
     } else if (this.phase === 'result') {
       // 结算态广播：好友端据此切到结算面板。summary 变化（_onMatchEnd 刚生成）才发。
       const summary = this.summary || this._buildSummary();
-      const efp = JSON.stringify(summary);
+      // 按房间座位号的结算单（好友端优先用自己那份，不再误用房主 summary）
+      const summaryBySeat = this._buildSummaryBySeat();
+      const efp = JSON.stringify({ summary, summaryBySeat });
       if (this._lastEndedFp !== efp) {
         this._lastEndedFp = efp;
         roomSync.publishState(this.room, {
-          kind: 'ended', summary, seq: this._nextSeq(), maxSeats: this.seatCount
+          kind: 'ended', summary, summaryBySeat,
+          seq: this._nextSeq(), maxSeats: this.seatCount,
+          roomEndAt: this.roomEndAt || 0
         }).catch(e => console.error('[table] 广播失败', e && e.message));
       }
     } else {
       // 等待室：机器人座位来自本地 _waitState（与 _buildWaitSeats 同源），真人身位
       // 由 buildWaitLayout 合并；readySeats 合并到 waitSeats 供渲染层标「已准备」。
       const wst = this._waitState();
-      const wfp = wst.seats.map(s => s.seat + ':' + s.name).join('|') + '#' + wst.maxSeats + '#' + wst.bots;
+      // roomEndAt 入等待室指纹：限时到点变化（建房时设的时长）也让好友端同步。
+      const wfp = wst.seats.map(s => s.seat + ':' + s.name).join('|') + '#' + wst.maxSeats + '#' + wst.bots + '#' + (this.roomEndAt || 0);
       if (this._lastWaitFp !== wfp) {
         this._lastWaitFp = wfp;
-        roomSync.publishState(this.room, wst).catch(e => console.error('[table] 广播失败', e && e.message));
+        roomSync.publishState(this.room, Object.assign({ roomEndAt: this.roomEndAt || 0 }, wst))
+          .catch(e => console.error('[table] 广播失败', e && e.message));
       }
       this.waitSeats = roomSync.buildWaitLayout(rows, wst, this.seatCount, 0, now, this.roomOwnerUid);
       // readySeats 只标真人（机器人 ready 显示由渲染层 isBot 处理，不污染 readySeats 语义）。
@@ -658,6 +853,8 @@ class TableScene extends Scene {
       this.sngPlacement = 0;
       this._sngEnding = false;
       this._sngSaved = false;
+      this.sngBlindCapped = false;
+      this._highlightHandNo = 0;
     }
     this.phase = 'playing';
     this.remoteMode = false;
@@ -722,7 +919,7 @@ class TableScene extends Scene {
         if (!names[s]) names[s] = row.name || ('好友' + s);
       }
     });
-    const occupied = Object.keys(humanSeats).length + this.bots;
+    const occupied = this._occupiedCount(humanSeats, this.bots, this.seatCount);
     if (occupied < 2) {
       this.router.toast('至少 2 人才能开始');
       return;
@@ -1152,13 +1349,24 @@ class TableScene extends Scene {
     // 本地复盘存档
     try { replayStore.addReplay(g, 0, this.mode); } catch (e) { /* 静默降级 */ }
     // 高光收割：连胜先更新（判定要用更新后的连续手数），再落存档
+    // 一手只存一条高光：本手若同时满足「牌力高光」与「sngWin 夺冠高光」，
+    // highlights.detect 按优先级返回牌力类（quads > sng_win），存档只落这一条；
+    // _sngCheckFinalize 夺冠分支据此（_highlightHandNo === handNo）跳过重复入档。
     const iWon = winners.indexOf(0) >= 0;
     this.winStreak = iWon ? (this.winStreak || 0) + 1 : 0;
     this.highlight = null;
+    this._highlightHandNo = 0;
+    let sngWin = false;
+    if (this.sngMode && !this.remoteMode && g) {
+      const alive = g.players.filter(x => x.stack > 0);
+      const meP = g.seatOf(0);
+      sngWin = alive.length <= 1 && !!meP && meP.stack > 0;
+    }
     try {
-      const type = highlights.detect(g, 0, { streak: this.winStreak });
+      const type = highlights.detect(g, 0, { streak: this.winStreak, sngWin });
       if (type) {
         highlightStore.addHighlight(g, 0, this.mode, type, this.winStreak);
+        this._highlightHandNo = g.handNo;
         this.highlight = { type, text: highlights.label(type, this.winStreak) };
         if (this.flashes) {
           this.flashes.push({
@@ -1215,12 +1423,25 @@ class TableScene extends Scene {
     if (g.over || this.phase === 'result') return;   // 一局结束就不该再「继续」了
     progressStore.save({
       mode: this.mode,
-      level: this.level || 'normal',
+      level: this.level || 'advanced',
       max: this.seatCount,
       seatCount: this.seatCount,
       buyIn: this.buyIn,
       sb: this.sb,
       bb: this.bb,
+      // 累计买入（含补码）：恢复后 buyTotal 必须续上，否则结算摘要的盈亏口径会回到初始买入。
+      buyTotal: this.buyTotal,
+      // SNG 涨盲间隔（非 SNG 为 0）：恢复后按存档续上盲注节奏。
+      blindSec: this.blindSec,
+      // SNG 涨盲级：恢复后按存档续涨（不再从 0 级开始）。
+      sngBlindLevel: this.sngBlindLevel || 0,
+      // SNG 名次表（浅拷贝）：恢复后已淘汰座位名次不丢失，避免 _startHand 重复记名次。
+      sngPlaces: Object.assign({}, this.sngPlaces || {}),
+      sngNextPlace: this.sngNextPlace || 0,
+      // 涨盲剩余毫秒：恢复时反推 sngBlindAt 用，保证倒计时续上而非重置。
+      sngBlindLeftMs: this.sngMode && this.blindSec > 0
+        ? Math.max(0, (this.sngBlindAt || 0) + this.blindSec * 1000 - Date.now())
+        : 0,
       handNo: g.handNo,
       players: g.players.map(p => ({ seat: p.seat, name: p.name, stack: p.stack }))
     });
@@ -1245,6 +1466,7 @@ class TableScene extends Scene {
         const place = Math.max(2, this.sngNextPlace > 0 ? this.sngNextPlace-- : 2);
         this.sngPlaces[p.seat] = place;
         recorded++;
+        if (this._restoringSng) return;   // 恢复期间静默记账：不播音效/不弹 toast（forEach 回调返回）
         sfx.play('eliminate');
         this.router.toast((p.name || ('座位' + p.seat)) + ' 被淘汰（第' + place + '名）');
       }
@@ -1275,6 +1497,9 @@ class TableScene extends Scene {
   _sngCheckFinalize() {
     if (!this.sngMode || !this.game || this.remoteMode) return;
     if (this._sngEnding) return;   // 已进入终局收尾，幂等
+    // 恢复过程中（名次表尚未由 _applyRestoreSng 装回）不判终局：startGame 的
+    // sngNextPlace 已被重置为初始值，此刻终局分配名次会用错号。恢复结束后 onEnter 再补判。
+    if (this._restoringSng) return;
     // 先补记终局手输光者：不先记的话唯一幸存者会被分到倒数名次（见 _sngRecordEliminations）。
     this._sngRecordEliminations();
     const alive = this.game.players.filter(p => p.stack > 0);
@@ -1293,16 +1518,34 @@ class TableScene extends Scene {
     // 我的名次：sngPlaces[0]（我=seat 0）——补记后必已写入（输光=淘汰名次，存活=分配名次）
     this.sngPlacement = this.sngPlaces[0] != null ? this.sngPlaces[0] : 1;
     // 我夺冠：播 champion + 落 sng_win 高光（幂等，失败 try/catch 忽略）。
+    // 一手只存一条高光：若 _onHandEnd 已因本手牌力（四条/连胜/或 sngWin=true
+    // 落过 sng_win）入档，_highlightHandNo === game.handNo，这里跳过重复入档，
+    // 并保留 _onHandEnd 设的 this.highlight（四条等牌力高光不被 sng_win 覆盖）。
     if (this.sngPlacement === 1) {
       sfx.play('champion');
       try {
-        if (highlightStore.addHighlight(this.game, 0, this.mode, 'sng_win', this.winStreak)) {
+        if (this._highlightHandNo !== this.game.handNo) {
+          highlightStore.addHighlight(this.game, 0, this.mode, 'sng_win', this.winStreak);
+          this._highlightHandNo = this.game.handNo;
           this.highlight = { type: 'sng_win', text: highlights.label('sng_win', this.winStreak) };
         }
+        // 本手已存过（四条/连胜/sng_win）：保留 _onHandEnd 设的 highlight，不覆盖
       } catch (e) { /* 高光是锦上添花，不影响结算 */ }
     }
     this._sngEnding = true;
     this._onMatchEnd();
+  }
+
+  /**
+   * SNG 涨盲封顶：与旧 CLAUDE.md 的 bbCapOf = max(初始bb, min(初始bb×16, buyIn/2)) 对齐。
+   * 初始大盲 30、买入 2000：min(30×16=480, 2000/2=1000)=480，max(30, 480)=480。
+   * 到顶后盲注不再翻倍，SB/BB 维持 240/480，避免筹码量级失控（无限涨盲会让单手
+   * 盲注超过全桌筹码，破坏淘汰赛的渐进结构）。
+   */
+  sngBlindCap() {
+    const startBb = 30;
+    const mult = 16;
+    return Math.max(startBb, Math.min(startBb * mult, this.buyIn / 2));
   }
 
   /**
@@ -1408,6 +1651,103 @@ class TableScene extends Scene {
     };
   }
 
+  /**
+   * 按房间座位号构造结算单（房主端广播用）。
+   * 房主广播 summary 是房主自己的数据，好友端拿到不能直接用——会显示成房主
+   * 的 VPIP/盈亏。这里按 game.players 的 p.seat（房间座位号）逐座一份，好友
+   * 端按 myRoomSeat 取自己那份。net/stack 等口径与 _buildSummary 一致；
+   * SNG 名次取 this.sngPlaces[p.seat]（房主端赛制状态权威）。
+   */
+  _buildSummaryBySeat() {
+    const g = this.game;
+    if (!g) return null;
+    const out = {};
+    g.players.forEach(p => {
+      if (p.seat === undefined || p.seat === null) return;
+      const sum = this.stats ? opponentStats.summarize(this.stats, p.seat) : null;
+      const spent = (p.seat === 0) ? (this.buyTotal || this.buyIn) : this.buyIn;
+      out[p.seat] = {
+        seat: p.seat,
+        name: p.name,
+        hands: g.handNo || 0,
+        spent,
+        stack: p.stack,
+        net: p.stack - spent,
+        vpip: sum ? sum.vpipPct : '—',
+        agg: sum ? sum.aggText : '—',
+        style: sum ? sum.styleLabel : '—',
+        placement: this.sngMode ? (this.sngPlaces[p.seat] || 0) : 0
+      };
+    });
+    return out;
+  }
+
+  /**
+   * 好友端结算数据：优先用房主广播的 summaryBySeat（按房间座位号 key）里
+   * 自己 myRoomSeat 的那一份；缺失时回退到本地 game 现算的兜底（不再
+   * 优先用房主 summary，那是房主的数据）。sngMode 时若房主那份带 placement，
+   * 顺带回写 this.sngPlacement 让结算面板标题显示我的名次。
+   */
+  _summaryForGuest(state) {
+    const bySeat = state && state.summaryBySeat;
+    if (bySeat && bySeat[this.myRoomSeat]) {
+      const mine = bySeat[this.myRoomSeat];
+      if (this.sngMode && Number(mine.placement) > 0) {
+        this.sngPlacement = mine.placement;
+      }
+      return mine;
+    }
+    // 兜底：本地 game 现算（好友端无本桌统计 → vpip/agg/style 显示 —）
+    const g = this.game;
+    const me = g ? g.seatOf(0) : null;
+    const spent = this.buyTotal || this.buyIn;
+    const stack = me ? me.stack : 0;
+    return {
+      hands: g ? (g.handNo || 0) : 0,
+      spent,
+      stack,
+      net: stack - spent,
+      vpip: '—',
+      agg: '—',
+      style: '—',
+      placement: this.sngPlacement || 0
+    };
+  }
+
+  /**
+   * 好友端 loadSnapshot 后，按 prevLog 标记新增日志条目的时间戳为本机 Date.now()。
+   *
+   * flashPhase(at, now) 用本机时钟算动作脉冲相位；房主端日志的 t 是房主时钟，
+   * 与好友端有漂移——落后太多会一直不闪、超前太多会闪不停。loadSnapshot 回填
+   * 的 log 是全新对象数组（座位号已按镜像重映射），故直接改 this.game.log 元素
+   * 不会污染 prevLog。匹配规则：从 prevLog 最后一条 `{text, t}` 在新 log 里
+   * 从后往前找第一个 text 相同的条目，匹配点之后即真正「新增」的条目；找不到
+   * 匹配时只把最后一条标为 now（避免一屏全闪），保守不误闪。
+   */
+  _markNewRemoteLog(prevLog) {
+    const log = (this.game && Array.isArray(this.game.log)) ? this.game.log : [];
+    if (!log.length) return;
+    const now = Date.now();
+    if (!prevLog || !prevLog.length) {
+      // 无基线：只标最后一条，避免一屏全闪
+      log[log.length - 1].t = now;
+      return;
+    }
+    // 找 prevLog 最后一条的 text 在新 log 里的匹配位置（按 text 字段比较）
+    const lastText = prevLog[prevLog.length - 1];
+    const lastStr = lastText && lastText.text;
+    let matchIdx = -1;
+    if (lastStr !== undefined) {
+      for (let i = log.length - 1; i >= 0; i--) {
+        if (String(log[i].text) === String(lastStr)) { matchIdx = i; break; }
+      }
+    }
+    const start = matchIdx >= 0 ? matchIdx + 1 : Math.max(0, log.length - 1);
+    for (let i = start; i < log.length; i++) {
+      log[i].t = now;
+    }
+  }
+
   restart() {
     this._clearTimers();
     progressStore.clear();
@@ -1434,6 +1774,7 @@ class TableScene extends Scene {
     this._sngSaved = false;
     this.sngBlindLevel = 0;
     this.sngBlindAt = Date.now();
+    this.sngBlindCapped = false;
     this.sb = this.sngMode ? 15 : 10;
     this.bb = this.sngMode ? 30 : 20;
     this.summary = null;
@@ -1441,6 +1782,7 @@ class TableScene extends Scene {
     this.sittingOut = false;
     this.winStreak = 0;
     this.highlight = null;
+    this._highlightHandNo = 0;
     this.flashes = [];
     this.bubbles = [];
     this.oppCard = null;
@@ -1475,6 +1817,8 @@ class TableScene extends Scene {
 
   /** 长按对手头像 → 本桌读数卡（VPIP / AGG / 风格 / 马脚 + 角色档案） */
   showOpponentCard(seat) {
+    // 好友端镜像无本桌统计（stats 不在镜像端累计），长按会拿到空读数卡——直接拦。
+    if (this.remoteMode) return null;
     if (!this.stats || seat === 0 || !this.game) return null;
     const sum = opponentStats.summarize(this.stats, seat);
     if (!sum) return null;
@@ -1595,7 +1939,12 @@ class TableScene extends Scene {
       picks.push(() => this.rebuy());
     }
     labels.push('离开牌桌');
-    picks.push(() => this.router.back());
+    // 好友房走 beforeBack（保留「确认是否离开」弹窗后 leaveRoom→_exitToHome）；
+    // 其余模式（AI/SNG）直接 back 回上一场景（首页 / 等待室）。
+    picks.push(() => {
+      if (this.mode === 'friend' && !this.destroyed) this.beforeBack();
+      else this.router.back();
+    });
     openActionList(this.router, labels, idx => {
       const fn = picks[idx];
       if (fn) fn();
@@ -1683,9 +2032,13 @@ class TableScene extends Scene {
   shareResult() {
     const s = this.summary || this._buildSummary();
     if (!s) return;
-    const title = s.net >= 0
+    // 三档文案：赢用「赢了 N」、打平用「N 手打平」、亏用「盈亏 N 来一局」。
+    // 旧实现 net>=0 一律用赢文案，net=0 时显示「赢了 0 筹码」很别扭。
+    const title = s.net > 0
       ? `我在「概率与博弈」赢了 ${s.net} 筹码（${s.hands} 手 · ${s.style}）`
-      : `「概率与博弈」：${s.hands} 手，盈亏 ${s.net}（${s.style}），来一局？`;
+      : (s.net === 0
+        ? `「概率与博弈」：${s.hands} 手打平（${s.style}），来一局？`
+        : `「概率与博弈」：${s.hands} 手，盈亏 ${s.net}（${s.style}），来一局？`);
     if (typeof wx !== 'undefined' && wx.shareAppMessage) {
       // 不传 imageUrl：空串不是合法图片路径，交给平台用当前画面截图
       wx.shareAppMessage({ title });
@@ -1700,11 +2053,6 @@ class TableScene extends Scene {
     if (!this.bubbles || !this.bubbles.length) return;
     const now = Date.now();
     this.bubbles = this.bubbles.filter(b => b.till > now);
-  }
-
-  toggleSound() {
-    const next = settings.set({ sound: settings.get().sound === false });
-    this.router.toast('音效已' + (next.sound ? '开启' : '关闭'));
   }
 
   async addBot() {
@@ -1730,12 +2078,12 @@ class TableScene extends Scene {
   }
 
   async leaveRoom() {
-    // 主动离房标记：leaveRoom → router.back() 会再次进 beforeBack()，若不加这个
+    // 主动离房标记：leaveRoom → _exitToHome 会再次进 beforeBack()，若不加这个
     // 闸门，「离开房间」确认框会无限重弹、永远退不出去（离房链是 back 里套 back）。
     this.leaving = true;
     this._clearTimers();
     try { await roomSync.leave(this.room); } catch (e) { console.error('[table] 离房失败', e && e.message); }
-    this.router.back();
+    this._exitToHome();
   }
 
   /** 返回拦截：好友房需清理云端座位，进行中的牌局需确认 */
@@ -1761,14 +2109,31 @@ class TableScene extends Scene {
     this._tickBubbles();
 
     // 房间限时到点：房主端结束本桌（好友端等房主最后一张快照，随 snapshot 收尾）
-    if (this.roomEndAt && this.host && !this.remoteMode && Date.now() > this.roomEndAt &&
-        this.phase === 'playing') {
-      this.roomEndAt = 0;
-      this.router.toast('本桌时间到，已结束本局');
-      this._onMatchEnd();
+    // playing 态：结束本局并结算；waiting 态：好友房直接关房并离房（不调 _onMatchEnd
+    // 避免未开局的等待室生成假 SNG 名次/存档）。
+    if (this.roomEndAt && this.host && !this.remoteMode && Date.now() > this.roomEndAt) {
+      if (this.phase === 'playing') {
+        this.roomEndAt = 0;
+        this.router.toast('本桌时间到，已结束本局');
+        this._onMatchEnd();
+        return;
+      }
+      if (this.phase === 'waiting' && this.mode === 'friend' && this.room) {
+        this.roomEndAt = 0;
+        this.router.toast('本桌时间到，房间已结束');
+        auth.closeRoom(this.room)
+          .catch(e => console.error('[table] 房间限时关闭失败', e && e.message));
+        this.leaveRoom();
+        return;
+      }
+    }
+    if (this.phase !== 'playing' || !this.game || this.game.result) {
+      // 好友端镜像倒计时仍在 playing+remoteMode 下处理；若上面 phase!=='playing'
+      // 早退，镜像端在结算/等待态的 tickLeft 不会被清零——这里统一兜底：非 playing
+      // 或无 game 时好友端倒计时归零（远端截止时间已无意义）。
+      if (this.remoteMode) this.tickLeft = 0;
       return;
     }
-    if (this.phase !== 'playing' || !this.game || this.game.result) return;
 
     // 看门狗：当局势轮到 bot 且无 aiTimer 在跑时补调度（开局链路曾异常/定时器丢失）。
     // 仅本机权威端（remoteMode 不跑引擎），判断 !aiTimer 避免每帧重置延迟。
@@ -1787,6 +2152,13 @@ class TableScene extends Scene {
         const legal = this.game.legalActions(0);
         if (legal) this._act(0, legal.canCheck ? 'check' : 'fold');
       }
+    }
+
+    // 好友端镜像倒计时：用房主广播的 turnDeadline 算剩余秒数，仅做显示与超时
+    // 提示——动作本身走 pushAction 上行、由房主权威端应用，镜像端不代打。
+    if (this.remoteMode && this.phase === 'playing' && this.game && !this.game.result) {
+      const dl = Number(this.remoteDeadline) || 0;
+      this.tickLeft = dl ? Math.max(0, Math.ceil((dl - Date.now()) / 1000)) : 0;
     }
 
     // 好友行动超时（房主端兜底）：好友掉线/挂机时，不能因为一个远端座位不动作
@@ -1812,20 +2184,34 @@ class TableScene extends Scene {
       }
     }
 
-    // SNG 涨盲：每 blindSec 秒大盲翻倍（封顶 500），小盲跟随大盲的一半。
-    // 旧实现把 cap 直接赋给 bb（30 → 480，SB/BB 变成 1:16），小盲只翻倍追不上，
-    // 越到后期 SB 越接近 BB，2026-12-30 修正为等比递进。
+    // SNG 涨盲：每 blindSec 秒大盲翻倍，封顶 sngBlindCap()（=max(初始bb, min(初始bb×16, buyIn/2))），
+    // 小盲跟随大盲的一半。旧实现把 cap 直接赋给 bb（30 → 480，SB/BB 变成 1:16），
+    // 小盲只翻倍追不上，越到后期 SB 越接近 BB，2026-12-30 修正为等比递进；
+    // 2026-12-31 再加 sngBlindCapped 标记，到顶后只 toast 一次、不再每周期重复提示。
     // 好友房 SNG 由房主端跑这段（房主权威），盲注随快照广播给好友端。
-    if (this.sngMode && !this.remoteMode && this.blindSec > 0 &&
+    if (this.sngMode && !this.remoteMode && this.blindSec > 0 && !this.sngBlindCapped &&
         Date.now() - this.sngBlindAt >= this.blindSec * 1000) {
       this.sngBlindAt = Date.now();
-      this.sngBlindLevel++;
-      this.bb = Math.min(500, this.bb * 2);
-      this.sb = Math.round(this.bb / 2);
-      this.game.sb = this.sb;
-      this.game.bb = this.bb;
-      sfx.play('blind');
-      this.router.toast(`盲注上涨：${this.sb}/${this.bb}`);
+      const cap = this.sngBlindCap();
+      const nextBb = Math.min(cap, this.bb * 2);
+      if (nextBb <= this.bb) {
+        // 已到顶：置 capped，之后周期不再触发涨盲，只 toast 一次。
+        this.sngBlindCapped = true;
+        this.router.toast('盲注已封顶：' + this.sb + '/' + this.bb);
+      } else {
+        this.sngBlindLevel++;
+        this.bb = nextBb;
+        this.sb = Math.round(this.bb / 2);
+        this.game.sb = this.sb;
+        this.game.bb = this.bb;
+        sfx.play('blind');
+        if (this.bb >= cap) {
+          this.sngBlindCapped = true;
+          this.router.toast('盲注上涨至封顶：' + this.sb + '/' + this.bb);
+        } else {
+          this.router.toast(`盲注上涨：${this.sb}/${this.bb}`);
+        }
+      }
     }
 
     // 牌局推进看门狗（好友房 / SNG 尤其重要）：任何原因（AI 定时器丢失、好友动作

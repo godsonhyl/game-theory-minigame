@@ -1261,6 +1261,297 @@ pollT._pollFriend().then(async () => {
   ok(waitSplitMyRow(2) === false && waitSplitMyRow(6) === false && waitSplitMyRow(8) === false,
     '等待室 2/6/8 人桌（其余奇数）：并回两列网格，不留半行空位');
 
+  /* ---------- 23) review 修复批：出口 / 结算按座位 / 限时 / 选座 / 镜像日志 / 倒计时 / 读数卡 / 高光幂等 / 涨盲封顶 / 分享打平 / 进度存档 ---------- */
+  // 23.1 _exitToHome：back 返回 false 且 router 有 reLaunch → 调 reLaunch(HomeScene)；
+  //                    back 返回 true 时不 reLaunch
+  {
+    let relaunched = null;
+    const r1 = {
+      _manager: { input: { _sceneBack: () => {}, addHit: () => {} } },
+      app: { globalData: {} },
+      toast: () => {}, confirm: async () => true,
+      back: () => false,
+      reLaunch: SceneClass => { relaunched = SceneClass; }
+    };
+    const t1 = new TableScene(r1);
+    t1._exitToHome();
+    ok(relaunched === HomeScene, '_exitToHome：back 返回 false 时调 reLaunch(HomeScene)');
+    // back 返回 true 不 reLaunch
+    relaunched = null;
+    r1.back = () => true;
+    const t1b = new TableScene(r1);
+    t1b._exitToHome();
+    ok(relaunched === null, '_exitToHome：back 返回 true 时不调 reLaunch');
+    // 测试用 makeRouter 只有 back、无 reLaunch：不能因 undefined 报错
+    const r1c = { _manager: { input: { addHit: () => {} } }, app: { globalData: {} }, toast: () => {}, back: () => false };
+    const t1c = new TableScene(r1c);
+    let err1c = null;
+    try { t1c._exitToHome(); } catch (e) { err1c = e; }
+    ok(err1c === null, '_exitToHome：router 无 reLaunch 时不报错（守卫 typeof === function）');
+  }
+
+  // 23.2 _buildSummaryBySeat / _summaryForGuest：按房间座位号 key、各自 net/placement
+  {
+    const sbT = mgr.push(TableScene, { mode: 'friend', room: '777001', host: true, max: 4 });
+    sbT.host = true; sbT.remoteMode = false; sbT.phase = 'playing';
+    sbT.game = sbT._buildGame({ humanSeats: { 0: true, 2: true } });
+    sbT.game.seatOf(0).stack = 1500;
+    sbT.game.seatOf(1).stack = 700;
+    sbT.game.seatOf(2).stack = 1900;
+    sbT.sngMode = true;
+    sbT.sngPlaces = { 1: 3, 2: 1 };
+    sbT.sngPlacement = 0;
+    // 给座位 2 一些统计样本（让 vpip 非空）
+    if (sbT.stats) {
+      sbT.stats[2] = sbT.stats[2] || { hands: 0, vpipHands: 0, postAgg: 0, postCall: 0, showdowns: 0, showdownWins: 0, last: [] };
+      sbT.stats[2].hands = 10; sbT.stats[2].vpipHands = 5; sbT.stats[2].postAgg = 4; sbT.stats[2].postCall = 4;
+    }
+    const bySeat = sbT._buildSummaryBySeat();
+    ok(!!bySeat && bySeat[0] && bySeat[1] && bySeat[2], '_buildSummaryBySeat：每个在局座位一份');
+    ok(bySeat[0].net === 500 && bySeat[2].net === 900, '_buildSummaryBySeat：各座位 net 按各自 stack-spent 算');
+    ok(bySeat[1].placement === 3 && bySeat[2].placement === 1, '_buildSummaryBySeat：SNG 名次取 sngPlaces[seat]');
+    // 好友端 _summaryForGuest：myRoomSeat=2 时取自己那份
+    const guestT = mgr.push(TableScene, { mode: 'friend', room: '777002', max: 4 });
+    guestT.myRoomSeat = 2; guestT.sngMode = true; guestT.sngPlacement = 0;
+    guestT.game = sbT.game;   // 共享一份 game 兜底
+    const mine = guestT._summaryForGuest({ summaryBySeat: bySeat });
+    ok(mine === bySeat[2], '_summaryForGuest：返回 myRoomSeat 对应的那一份');
+    ok(guestT.sngPlacement === 1, '_summaryForGuest：SNG 名次回写 sngPlacement');
+    // 无 summaryBySeat 时走兜底（不取房主 summary）
+    guestT.sngPlacement = 0;
+    const fallback = guestT._summaryForGuest({ summary: { net: 9999 } });
+    ok(fallback.net !== 9999, '_summaryForGuest：无 summaryBySeat 时不用房主 summary 兜底');
+    ok(fallback.vpip === '—', '_summaryForGuest：兜底无统计 → vpip 显示 —');
+  }
+
+  // 23.3 _computeRoomEndAt：createdAt 有效 → created+dur*60000；dur=0 → 0；createdAt 非法 → ≈now+dur
+  {
+    const t23 = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    const created = '2026-12-31T10:00:00Z';
+    const ct = Date.parse(created);
+    ok(t23._computeRoomEndAt(30, created) === ct + 30 * 60000, '_computeRoomEndAt：createdAt 有效取它为基');
+    ok(t23._computeRoomEndAt(0, created) === 0, '_computeRoomEndAt：dur=0 返回 0（不限时）');
+    const before = Date.now();
+    const got = t23._computeRoomEndAt(5, 'not-a-date');
+    const after = Date.now();
+    ok(got >= before + 5 * 60000 - 5 && got <= after + 5 * 60000 + 5,
+      '_computeRoomEndAt：createdAt 非法退到 Date.now() + dur*60000');
+  }
+
+  // 23.4 _usedRoomSeats / _occupiedCount
+  {
+    const t24 = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    const rows = [{ seat: 0 }, { seat: 2 }, { seat: 3, owner_id: 'x' }];
+    const hostState = { kind: 'waiting', seats: [{ seat: 1, kind: 'bot', name: 'B1' }] };
+    const used = t24._usedRoomSeats(rows, hostState);
+    ok(used[0] && used[1] && used[2] && used[3], '_usedRoomSeats：rows 占座 + 房主广播 bot 座位都进 used');
+    ok(t24._occupiedCount({ 0: true, 1: true }, 1, 4) === 2, '_occupiedCount：真人与机器人同座位不重复计数');
+    ok(t24._occupiedCount({ 0: true }, 0, 4) === 1, '_occupiedCount：无机器人时只算真人');
+    ok(t24._occupiedCount({ 0: true, 1: true, 2: true }, 2, 4) === 3, '_occupiedCount：3 真人 + 2 机器人（1 重叠）= 3');
+  }
+
+  // 23.5 _markNewRemoteLog + actionTagEntries 解析「不足额全下」
+  {
+    const t25 = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    // 手工给 game.log 赋数组（不依赖引擎 loadSnapshot 回填）
+    const oldT = 1000;
+    t25.game.log = [
+      { text: '座位1 甲 弃牌', t: oldT },
+      { text: '座位0 你 跟注 20', t: oldT }
+    ];
+    const prevLog = t25.game.log.slice();
+    t25.game.log = [
+      { text: '座位1 甲 弃牌', t: oldT },
+      { text: '座位0 你 跟注 20', t: oldT },
+      { text: '座位2 乙 不足额全下 至 60', t: 0 }
+    ];
+    const before = Date.now();
+    t25._markNewRemoteLog(prevLog);
+    const after = Date.now();
+    ok(t25.game.log[0].t === oldT && t25.game.log[1].t === oldT, '_markNewRemoteLog：旧条目时间戳不变');
+    ok(t25.game.log[2].t >= before && t25.game.log[2].t <= after, '_markNewRemoteLog：新增条目 t 改成当前时间');
+    // actionTagEntries 能解析「不足额全下」
+    const tr = require('../src/ui/table-render');
+    const tags = tr.actionTagEntries(t25.game);
+    ok(tags[2] && tags[2].label === '不足额全下', 'actionTagEntries：解析「不足额全下」标签');
+    ok(tr.actionTagEntries({ log: [{ text: '座位0 你 全下 至 100', t: 1 }] })[0].label === '全下',
+      'actionTagEntries：纯「全下」仍正确（不足额全下不误吃全下）');
+  }
+
+  // 23.6 好友端倒计时：remoteDeadline → tickLeft
+  {
+    const t26 = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    t26.mode = 'friend';
+    t26.remoteMode = true;
+    t26.phase = 'playing';
+    t26.remoteDeadline = Date.now() + 15000;
+    t26.tickLeft = 0;
+    t26.update(0.016);
+    ok(t26.tickLeft >= 9 && t26.tickLeft <= 15, '好友端倒计时按 remoteDeadline 算剩余秒数（' + t26.tickLeft + 's）');
+    t26.remoteDeadline = 0;
+    t26.update(0.016);
+    ok(t26.tickLeft === 0, '好友端无 remoteDeadline 时 tickLeft=0');
+  }
+
+  // 23.7 好友端读数卡：mirror 直接返回 null
+  {
+    const t27 = mgr.push(TableScene, { mode: 'friend', room: '777003', max: 4 });
+    t27.mode = 'friend'; t27.remoteMode = true;
+    t27.game = t27._buildGame();
+    t27.stats = require('../logic/utils/opponent-stats').createBook([0, 1, 2, 3]);
+    ok(t27.showOpponentCard(1) === null, '好友端 showOpponentCard 返回 null（无本桌统计）');
+  }
+
+  // 23.8 高光一手一条：SNG 夺冠终局手同时满足四条与 sng_win → 只入档四条
+  {
+    hlStore.clear();
+    const t28 = mgr.push(TableScene, { mode: 'sng' });
+    t28.startGame();
+    t28.game.players.forEach(p => { if (p.seat !== 0) p.stack = 0; });
+    t28.game.handNo = 8;
+    t28.game.result = {
+      type: 'showdown', winners: [0], awards: [{ seat: 0, amount: 200 }],
+      evals: { 0: { name: '四条', hand: [] } }, board: []
+    };
+    t28.game.seatOf(0).hole = [P.codeToCard('AS'), P.codeToCard('AH')];
+    t28.winStreak = 6;
+    t28._onHandEnd();
+    // _onHandEnd 先 detect 出 quads 并入档，_highlightHandNo = handNo
+    ok(t28._highlightHandNo === 8, '_onHandEnd：四条赢池记 _highlightHandNo');
+    ok(hlStore.listAll().length === 1 && hlStore.listAll()[0].type === 'quads',
+      '_onHandEnd：四条入档 1 条，sng_win 不重复入档');
+    ok(t28.highlight && t28.highlight.type === 'quads', '_onHandEnd：highlight 为四条（牌力优先）');
+    // _sngCheckFinalize 夺冠分支：_highlightHandNo 已记 → 跳过 sng_win 重复入档，
+    // highlight 仍是 _onHandEnd 设的（本手已因牌力入档时牌力优先，不覆盖）
+    t28._sngCheckFinalize();
+    ok(hlStore.listAll().length === 1, '_sngCheckFinalize：本手已存四条，不重复入档 sng_win');
+    // 独立验证「本手未存过任何高光时夺冠落 sng_win」：新场景构造夺冠终局
+    hlStore.clear();
+    const t28b = mgr.push(TableScene, { mode: 'sng' });
+    t28b.startGame();
+    t28b.game.players.forEach(p => { if (p.seat !== 0) p.stack = 0; });
+    t28b.game.handNo = 3;
+    t28b.game.result = { type: 'showdown', winners: [0], awards: [], evals: { 0: { name: '高牌' } }, board: [] };
+    t28b._sngCheckFinalize();
+    ok(hlStore.listAll().filter(r => r.type === 'sng_win').length === 1,
+      '_sngCheckFinalize：无既有高光时夺冠正常落 sng_win');
+    ok(t28b.highlight && t28b.highlight.type === 'sng_win', '_sngCheckFinalize：夺冠后 highlight 显示 sng_win');
+    // highlight-store.summarize 文案：streak5 用「手」与 highlights.label 统一
+    ok(require('../logic/utils/highlight-store').summarize(
+      { result: { evals: { 0: { name: '一对' } } }, mySeat: 0, streak: 6 }, 'streak5') === '连胜 6 手',
+      'highlight-store.summarize：streak5 文案用「手」');
+  }
+
+  // 23.9 SNG 涨盲封顶：bb 到顶后不再涨、sngBlindCapped=true，再 update 不重复 toast
+  {
+    const t29 = mgr.push(TableScene, { mode: 'sng' });
+    t29.startGame();                       // phase 进 playing，涨盲分支才会跑
+    t29.sngMode = true; t29.blindSec = 60; t29.remoteMode = false;
+    t29.bb = 480; t29.sb = 240; t29.sngBlindCapped = false;
+    t29.game.sb = 240; t29.game.bb = 480;
+    t29.sngBlindAt = Date.now() - 61000;
+    let toastCnt = 0;
+    const realToast = t29.router.toast;
+    t29.router.toast = () => { toastCnt++; };
+    t29.update(0.016);
+    ok(t29.bb === 480 && t29.sb === 240, 'SNG 涨盲封顶：bb=480 时不再翻倍（' + t29.bb + '）');
+    ok(t29.sngBlindCapped === true, 'SNG 涨盲封顶：置 sngBlindCapped=true');
+    // 再次到点：不重复 toast（capped 后整段不触发）
+    t29.sngBlindAt = Date.now() - 61000;
+    t29.update(0.016);
+    ok(toastCnt === 1, 'SNG 涨盲封顶：capped 后再次到点不重复 toast（只提示 1 次）');
+    t29.router.toast = realToast;
+    // fmtMinutes
+    const fmtM = require('../logic/utils/table-format').fmtMinutes;
+    ok(fmtM(180) === '3 分钟', 'fmtMinutes(180)=3 分钟');
+    ok(fmtM(210) === '3.5 分钟', 'fmtMinutes(210)=3.5 分钟');
+    ok(fmtM(45) === '45 秒', 'fmtMinutes(45)=45 秒');
+  }
+
+  // 23.10 shareResult net===0 → 文案含「打平」且不含「赢了 0」
+  {
+    const t30 = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    t30.summary = { hands: 10, spent: 1000, stack: 1000, net: 0, vpip: '20%', agg: '1.0', style: '平稳', placement: 0 };
+    let title30 = '';
+    global.wx.shareAppMessage = o => { title30 = o.title; };
+    t30.shareResult();
+    ok(title30.indexOf('打平') >= 0, 'shareResult net=0 文案含「打平」');
+    ok(title30.indexOf('赢了 0') < 0, 'shareResult net=0 不显示「赢了 0」');
+    // net=600 仍命中赢文案
+    t30.summary.net = 600;
+    t30.shareResult();
+    ok(title30.indexOf('赢') >= 0, 'shareResult net>0 仍用赢文案');
+  }
+
+  // 23.11 进度存档：_saveProgress 存全字段；恢复 SNG 存档后续上 sngBlindLevel/sngPlaces/sngNextPlace
+  {
+    progressStore.clear();
+    const t31 = mgr.push(TableScene, { mode: 'sng' });
+    t31.startGame();
+    t31.game.seatOf(0).stack = 1830;
+    t31.game.seatOf(1).stack = 0;
+    t31.game.handNo = 7;
+    t31.sngBlindLevel = 3;
+    t31.sngPlaces = { 1: 9 };
+    t31.sngNextPlace = 8;
+    t31.bb = 240; t31.sb = 120; t31.game.bb = 240; t31.game.sb = 120;
+    t31.buyTotal = 2000;
+    t31._saveProgress();
+    const rec31 = progressStore.load();
+    ok(!!rec31, 'SNG 进度存档写入');
+    ok(rec31.level === 'advanced', '_saveProgress：level 默认 advanced（this.level 未设/正常时）');
+    ok(rec31.buyTotal === 2000 && rec31.blindSec === t31.blindSec, '_saveProgress：存 buyTotal / blindSec');
+    ok(rec31.sngBlindLevel === 3, '_saveProgress：存 sngBlindLevel');
+    ok(rec31.sngPlaces[1] === 9 && rec31.sngNextPlace === 8, '_saveProgress：存 sngPlaces / sngNextPlace');
+    ok(typeof rec31.sngBlindLeftMs === 'number' && rec31.sngBlindLeftMs >= 0, '_saveProgress：存 sngBlindLeftMs');
+    // 恢复 SNG 存档：sngBlindLevel / sngPlaces / sngNextPlace / bb 续上
+    const t31b = mgr.push(TableScene, { mode: 'sng', restore: rec31 });
+    ok(t31b.sngBlindLevel === 3, '恢复 SNG 存档：sngBlindLevel 续上');
+    ok(t31b.sngPlaces[1] === 9 && t31b.sngNextPlace === 8, '恢复 SNG 存档：sngPlaces / sngNextPlace 续上（不被 startGame 重置）');
+    ok(t31b.bb === 240 && t31b.sb === 120, '恢复 SNG 存档：bb/sb 续上');
+    ok(t31b.buyTotal === 2000, '恢复 SNG 存档：buyTotal 续上');
+    // 已淘汰座位在恢复后不重复记名次：sngPlaces[1]=9 已存在，_startHand 内 _sngDetectEliminations 跳过
+    const placesBefore = Object.assign({}, t31b.sngPlaces);
+    t31b.game.players.forEach(p => { if (p.seat === 1) p.stack = 0; });
+    t31b._sngDetectEliminations();
+    ok(t31b.sngPlaces[1] === placesBefore[1], '恢复后已淘汰座位不重复记名次（幂等）');
+  }
+
+  // 23.12 SNG 恢复期间静默记账：多座位已淘汰的存档恢复时，不弹「被淘汰」toast、
+  // 不提前终局；_applyRestoreSng 装回名次表后，sngPlaces/sngNextPlace/placement 为存档真值。
+  {
+    const rec32 = {
+      mode: 'sng', level: 'advanced', max: 9, seatCount: 9, buyIn: 2000,
+      sb: 120, bb: 240, buyTotal: 2000, blindSec: 180,
+      sngBlindLevel: 3, sngPlaces: { 1: 9, 2: 8, 4: 7 }, sngNextPlace: 6, sngBlindLeftMs: 60000,
+      handNo: 9,
+      players: [
+        { seat: 0, name: '你', stack: 3200 },
+        { seat: 1, name: '陈默', stack: 0 },
+        { seat: 2, name: '苏晴', stack: 0 },
+        { seat: 3, name: '赵岩', stack: 4800 },
+        { seat: 4, name: '周叙', stack: 0 },
+        { seat: 5, name: '顾清', stack: 2000 },
+        { seat: 6, name: '沈舟', stack: 1000 },
+        { seat: 7, name: '陆离', stack: 1500 },
+        { seat: 8, name: '许安', stack: 2500 }
+      ]
+    };
+    const realToast32 = mgr.router.toast;
+    const toasts32 = [];
+    mgr.router.toast = m => { toasts32.push(String(m)); realToast32(m); };
+    let t32 = null;
+    try { t32 = mgr.push(TableScene, { mode: 'sng', restore: rec32 }); }
+    finally { mgr.router.toast = realToast32; }
+    ok(t32 && t32.sngPlaces[1] === 9 && t32.sngPlaces[2] === 8 && t32.sngPlaces[4] === 7 && t32.sngNextPlace === 6,
+      'SNG 恢复：多座位名次表装回存档真值（不被 startGame 重置覆盖）');
+    ok(t32.sngBlindLevel === 3 && t32.bb === 240 && t32.sb === 120, 'SNG 恢复：盲注级/盲注额续上');
+    ok(!toasts32.some(x => x.indexOf('被淘汰') >= 0),
+      'SNG 恢复：startGame 期间的淘汰记账静默，不弹「被淘汰」toast');
+    ok(t32.phase === 'playing' && t32._restoringSng === false,
+      'SNG 恢复：存活 >1 不误终局，_restoringSng 复位');
+  }
+
   report();
 }).catch(e => {
   console.error('异步测试段异常：', e);

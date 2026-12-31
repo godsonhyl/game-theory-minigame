@@ -1628,6 +1628,14 @@
      * 把云端广播的快照镜像进本地 game 对象（好友端专用：不跑引擎，只做渲染）。
      * 座位重映射规则：myRoomSeat → 本地 0 号位，其余按房间座位号升序依次占 1..N，
      * 这样好友端与房主端复用同一套「我在 0 号位」的渲染与操作逻辑。
+     *
+     * 日志回填（2026-12-31 review P1-3）：snapshot() 一直带 log（动作标签
+     * actionTagEntries / 牌局动态面板 / 脉冲高亮 flashPhase 全靠游戏日志反推），
+     * 但旧实现没把它写回 game.log → 好友端镜像后 log 恒空、日志与动作标签全失效。
+     * 因此 snap.log 会复制成**全新对象**回填进 game.log，且文本里的房座位号按
+     * remap 换成本地座位号——镜像端只认「我=本地 0 号位」的位号，日志若保留
+     * 房主端的房座位号，动作标签会贴到错误的座位上。不认识的座位（不在 players
+     * 里，如被踢/观战位）保留原数字，拿不准的信息宁可不改。
      * @param {object} snap 房主广播的 snapshot()
      * @param {number} myRoomSeat 我在云端房间里的座位号
      * @param {object} [opts] { legal } 房主下发的当前行动者合法性（快照里带不了 canRaise 细节）
@@ -1697,6 +1705,47 @@
       }
       // 房主下发的合法性（供「轮到我了」时直接用，本地镜像算不出 canRaise）
       game.remoteLegal = (opts && opts.legal && loc(opts.legal.seat) === 0) ? opts.legal : null;
+
+      /* -------- 日志回填（好友镜像端 game.log 不再恒空） -------- */
+      // 文本里的房座位号 → 本地座位号：`座位2` 要换成镜像端的 `座位0`（我）。
+      // `/座位(\d+(?:、\d+)*)/g` 覆盖多赢家列表（`座位0、2 赢得 40`）——split 逐个
+      // 映射再 join 回去；不在 players 里、不认识的座位（被踢后才广播的残留日志
+      // 等）保留原数字，避免把历史日志改写成无中生有的位号。
+      const remapLogText = function (text) {
+        return String(text).replace(/座位(\d+(?:、\d+)*)/g, function (m, digits) {
+          return '座位' + digits.split('、').map(function (n) {
+            const local = loc(Number(n));
+            return local >= 0 ? String(local) : n;   // 未知座位原样保留
+          }).join('、');
+        });
+      };
+      // 逐条映射成全新对象（t/kind 缺失不写、text 恒为字符串；非对象元素按纯文本兜底）。
+      // 不复用 `snap.log.slice()` 产出的子数组里的旧元素——镜像端随后会原地写 t
+      //（table.js 的 _markNewRemoteLog 用本机时钟给新条目打时间戳、驱动 flashPhase
+      // 脉冲高亮），任何原地写都不能污染房主快照（快照对象会被广播链路复用）。
+      game.log = [];
+      if (Array.isArray(snap.log)) {
+        snap.log.slice(-40).forEach(function (e) {
+          // 与 snapshot() 的 `log: game.log.slice(-40)` 出口对齐：只回填最近 40 条，
+          // 超长日志按广播端口径截尾，镜像端不做额外扩容。
+          const isObj = e && typeof e === 'object' && !Array.isArray(e);
+          const entry = isObj
+            ? { text: remapLogText(e.text == null ? '' : e.text) }
+            : { text: remapLogText(String(e == null ? '' : e)) };
+          if (isObj) {
+            if (e.t !== undefined) entry.t = e.t;       // 原时间戳保留（旧条目不闪）
+            if (e.kind !== undefined) entry.kind = e.kind;
+          }
+          game.log.push(entry);
+        });
+      }
+      // 镜像端不持有事件流：复盘/高光收割都只该发生在权威端，但引擎没有
+      // 「只读镜像」标志——好友端复用的旧 game 对象上若残留上一手的 events，
+      // 结算与读数路径（showOpponentCard 等均以 events 反推「本手」）会把镜像
+      // 端误判成权威端、拿上一手的事件串流。显式清空把「镜像端无事件流」固化
+      // 成引擎侧不变式，不依赖每个调用方逐处记得判空（读方虽有 `events || []`
+      // 兜底，但那只证不崩、不证正确）。
+      game.events = [];
       return true;
     };
 

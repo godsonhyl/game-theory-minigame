@@ -8,7 +8,23 @@
  *   - action = 'rpc'：复刻原 PostgreSQL 的 10 个 poker_* rpc（房卡/战绩/建房/复盘/房间保留）
  *
  * 集合：poker_profiles / poker_records / poker_rooms / poker_room_seats /
- *       poker_card_ledger / poker_hand_replays（pgdoc：文档 API 由 PostgreSQL 承载）
+ *       poker_card_ledger / poker_hand_replays
+ *（集合名与 migrations SQL 里的 PostgreSQL 表一一对应，客户端 cloud.js 原样传入）
+ *
+ * 写 rpc 事务化（review P1-5）：扣卡 / 每日领卡 / 对局奖励 / 战绩 / 建房 5 个写 rpc
+ * 全部走 db.runTransaction。此前「查余额 → update 档案 → add 流水」是三段分离的
+ * 普通写，中间任一步失败都留下半截状态（扣了卡没流水 / 建了房没扣卡的免卡孤儿房）。
+ * 微信云开发事务**内不支持 .where() 查询**，幂等键因此改用确定性文档 _id
+ * （ledgerDocId / roomNo 文档）：写前 doc(id).get() 探测 + doc(id).set() 写入，
+ * 用 _id 唯一性复刻 PostgreSQL 的 UNIQUE (owner_id, token) 索引。历史自动 _id 的
+ * 旧流水行事务内探不到，幂等预查先在事务外按数据字段 findOne 一次（见各 rpc 注释）。
+ * 业务失败用 bizFail 错误对象在事务回调里 throw（触发回滚），runTx 收网时还原成
+ * 返回值，对调用方如同没进过事务；RPC 名 / 参数 / 返回结构 / reason 文案与 001~005
+ * 迁移契约保持一致。
+ *
+ * 同批修复：getAll 分页取全量（原单次 .limit(1000) 超 1000 行会**静默截断**）、
+ * rpcPurgeRoom 连带清该房全部座位行（孤儿座位会混进同号新房的状态判定）、
+ * rpcCreateRoom 的 p_dur 夹取 0..600 分钟（防客户端传超大时长长期占房）。
  */
 const cloud = require('wx-server-sdk');
 
@@ -43,14 +59,35 @@ function same(a, b) {
 
 /* ---------------- 基础读写 ---------------- */
 
+// 分页读全量的单页大小（微信云开发单次 .get() 上限 1000，恰好对齐）
+const PAGE_SIZE = 1000;
+// 分页总上限：防 where 条件异常 / 服务端数据事故导致的死循环分页。
+// 20 页 × 1000 = 20000 行已远超本项目任何集合的合理量级。
+const MAX_SCAN_ROWS = 20000;
+
+/**
+ * 分页取全量：单次 .limit(1000) 超过 1000 行会**静默截断**（首查时点后写入的
+ * 行会整段漏掉，rpc 的幂等预查/房间预查也随之失真），因此循环 skip 分页，
+ * 取到不足一页（= 自然末尾）即停。skip 翻页在流式插入场景有极小概率漏行或
+ * 重复，但这里全部是低频管理查询（按索引字段 where），量级远不到临界。
+ */
 async function getAll(coll, where) {
-  const r = await db.collection(coll).where(where || {}).limit(1000).get();
-  return r.data || [];
+  const out = [];
+  let skip = 0;
+  while (skip < MAX_SCAN_ROWS) {
+    const r = await db.collection(coll).where(where || {}).skip(skip).limit(PAGE_SIZE).get();
+    const rows = (r && r.data) || [];
+    for (let i = 0; i < rows.length; i++) out.push(rows[i]);
+    if (rows.length < PAGE_SIZE) break;   // 不是整页 → 已经到末尾
+    skip += PAGE_SIZE;
+  }
+  return out;
 }
 
+/** 只取首行：独立 limit(1) 查询，避免为拿一行拉全量分页 */
 async function findOne(coll, where) {
-  const rows = await getAll(coll, where);
-  return rows[0] || null;
+  const r = await db.collection(coll).where(where || {}).limit(1).get();
+  return (r && r.data && r.data[0]) || null;
 }
 
 function applyFilters(rows, filters) {
@@ -92,8 +129,73 @@ async function updateProfileDoc(id, patch) {
   await db.collection(C.profile).doc(id).update({ data: patch });
 }
 
-/* ---------------- 10 个 rpc（复刻 migrations 001~004 语义） ---------------- */
+/* ---------------- 事务辅助（写 rpc 事务化，review P1-5） ---------------- */
 
+/**
+ * 确定性流水文档 id：'L_' + uid + '_' + 清洗后的 token。
+ * 微信云开发事务内不支持 .where() 查询，幂等只能靠「确定性 _id 探测 + set 写入」，
+ * 用 _id 唯一性复刻 PostgreSQL 的 UNIQUE (owner_id, token) 索引。
+ * 现有 token 形态：房间号（6 位纯数字）、'daily:YYYY-MM-DD'、'hands:N'、
+ * 客户端兜底 'rc_时间戳_随机串'——清洗把非 [A-Za-z0-9_-] 全折叠为 '_'，清洗后
+ * 仍冲突的原始 token 组合在清洗前也冲突（映射保持同碰撞关系，不会产生新的
+ * 幂等误命中）；不同 uid 天然分流。旧流水是自动 _id（见各 rpc 的事务外预查）。
+ */
+function ledgerDocId(uid, token) {
+  return 'L_' + uid + '_' + String(token).replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+/**
+ * 事务内按文档 id 读：文档不存在时 doc().get() 在部分 SDK 版本会抛错，
+ * 统一转 null，让调用方以「读不到 == 不存在」的口径处理。
+ */
+async function txnGet(t, coll, id) {
+  try {
+    const r = await t.collection(coll).doc(id).get();
+    return (r && r.data) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * 业务失败信号：事务回调里 throw 它 → 数据库回滚（已写的半截状态全部撤销），
+ * runTx 收网时还原成该对象作为 rpc 返回值。不 throw 的话事务会正常提交，
+ * 「余额不足 / 房间号冲突」这类校验失败就变成带副作用的成功了。
+ */
+function bizFail(obj) {
+  const e = new Error('biz');
+  e.biz = obj;
+  return e;
+}
+
+/**
+ * 事务入口：业务失败（biz 标记）原样还原返回，其余错误（网络 / 事务冲突 /
+ * SDK 异常）继续上抛由 exports.main 统一 catch 成 error 响应——这类失败
+ * 调用方重试是安全的（事务保证无半截状态）。
+ * wx-server-sdk 的事务在部分封装下会把回调 throw 的错误包进 e.cause，两处都认。
+ */
+async function runTx(fn) {
+  try {
+    return await db.runTransaction(async t => fn(t));
+  } catch (e) {
+    if (e && e.biz) return e.biz;
+    if (e && e.cause && e.cause.biz) return e.cause.biz;
+    throw e;
+  }
+}
+
+/** 事务内读档案并算余额（余额只信事务内快照，事务外读到的可能已被并发写改变） */
+function profileBal(p) {
+  return p ? (Number(p.room_cards) || 0) : 0;
+}
+
+/* ---------------- 10 个 rpc（复刻 migrations 001~005 语义；写 rpc 走事务） ---------------- */
+
+/**
+ * 扣卡 rpc（001 契约）。幂等分两段：事务外先查旧流水（历史数据是自动 _id，
+ * 事务内探不到）；事务内再探确定性 _id，拦住「预查后、事务前」另一并发请求
+ * 刚写入的行（doc id 相同的两个并发 set 会被数据库串行化，后到者看得到）。
+ */
 async function rpcConsumeRoomCard(uid, p) {
   const count = Number(p.p_count);
   const token = p.p_token == null ? null : String(p.p_token);
@@ -102,58 +204,106 @@ async function rpcConsumeRoomCard(uid, p) {
   const profile = await getProfile(uid);
   if (!profile) return { ok: false, reason: '档案不存在' };
   if (token) {
-    const dup = await findOne(C.ledger, { owner_id: uid, token });
-    if (dup) return { ok: true, roomCards: Number(profile.room_cards) || 0, reason: '幂等命中' };
+    // 事务外幂等预查：兼容旧实现的自动 _id 流水（事务内探不到这些历史行）。
+    // 旧幂等命中也要回当前真实余额——预查与返回之间余额可能被别处改过。
+    const legacy = await findOne(C.ledger, { owner_id: uid, token });
+    if (legacy) {
+      const latest = await getProfile(uid);
+      return { ok: true, roomCards: profileBal(latest || profile), reason: '幂等命中' };
+    }
   }
-  const cur = Number(profile.room_cards) || 0;
-  if (cur < count) return { ok: false, reason: '房卡不足' };
-  const next = cur - count;
-  await updateProfileDoc(profile._id, { room_cards: next });
-  await db.collection(C.ledger).add({
-    data: { owner_id: uid, delta: -count, reason: 'consume_room', token, balance_after: next, created_at: nowIso() }
+  return runTx(async t => {
+    // 事务内重读：余额只信事务快照，事务外 profile.room_cards 不可信
+    const prof = await txnGet(t, C.profile, profile._id);
+    if (!prof) throw bizFail({ ok: false, reason: '档案不存在' });
+    const cur = profileBal(prof);
+    if (token) {
+      const dup = await txnGet(t, C.ledger, ledgerDocId(uid, token));
+      if (dup) return { ok: true, roomCards: cur, reason: '幂等命中' };
+    }
+    if (cur < count) throw bizFail({ ok: false, reason: '房卡不足' });
+    const next = cur - count;
+    await t.collection(C.profile).doc(profile._id).update({ data: { room_cards: next } });
+    const entry = {
+      owner_id: uid, delta: -count, reason: 'consume_room', token,
+      balance_after: next, created_at: nowIso()
+    };
+    // 有 token 用确定性 _id set（幂等由 _id 唯一性兜底）；无 token 无幂等键，
+    // 只能 add（客户端兜底 token 总是生成，走不到这，保留 add 以兼容契约）
+    if (token) await t.collection(C.ledger).doc(ledgerDocId(uid, token)).set({ data: entry });
+    else await t.collection(C.ledger).add({ data: entry });
+    return { ok: true, roomCards: next };
   });
-  return { ok: true, roomCards: next };
 }
 
+/** 每日领卡（001 契约）：幂等键 daily:<北京时间日期>，日期由服务端定（防改设备时间绕过） */
 async function rpcClaimDaily(uid) {
   if (!uid) return { ok: false, reason: '未登录' };
   const profile = await getProfile(uid);
   if (!profile) return { ok: false, reason: '档案不存在' };
   const day = beijingDate();
   const token = 'daily:' + day;
-  const cur = Number(profile.room_cards) || 0;
+  // 事务外预查旧流水（自动 _id 的历史行，事务内探不到），命中直接短路
   if (await findOne(C.ledger, { owner_id: uid, token })) {
-    return { ok: true, gained: 0, roomCards: cur, reason: '今日已领取' };
+    const latest = await getProfile(uid);
+    return { ok: true, gained: 0, roomCards: profileBal(latest || profile), reason: '今日已领取' };
   }
-  const next = cur + 2;
-  await updateProfileDoc(profile._id, { room_cards: next, last_checkin: day });
-  await db.collection(C.ledger).add({
-    data: { owner_id: uid, delta: 2, reason: 'daily', token, balance_after: next, created_at: nowIso() }
+  return runTx(async t => {
+    const prof = await txnGet(t, C.profile, profile._id);
+    if (!prof) throw bizFail({ ok: false, reason: '档案不存在' });
+    const cur = profileBal(prof);
+    // 事务内再探确定性流水行：拦住预查后并发方刚写入的领卡
+    if (await txnGet(t, C.ledger, ledgerDocId(uid, token))) {
+      return { ok: true, gained: 0, roomCards: cur, reason: '今日已领取' };
+    }
+    const next = cur + 2;
+    await t.collection(C.profile).doc(profile._id).update({
+      data: { room_cards: next, last_checkin: day }
+    });
+    await t.collection(C.ledger).doc(ledgerDocId(uid, token)).set({
+      data: { owner_id: uid, delta: 2, reason: 'daily', token, balance_after: next, created_at: nowIso() }
+    });
+    return { ok: true, gained: 2, roomCards: next };
   });
-  return { ok: true, gained: 2, roomCards: next };
 }
 
+/** 对局奖励（001 契约）：满 10 手领 1 张、单次最多 5 张，基准 bonus_base 防重领 */
 async function rpcClaimHands(uid) {
   if (!uid) return { ok: false, reason: '未登录' };
   const profile = await getProfile(uid);
   if (!profile) return { ok: false, reason: '档案不存在' };
-  const cards = Number(profile.room_cards) || 0;
-  const hands = Number(profile.total_hands) || 0;
-  const base = Number(profile.bonus_base) || 0;
-  const diff = Math.max(0, hands - base);
-  const n = Math.min(5, Math.floor(diff / 10));
-  if (n <= 0) {
-    return { ok: true, gained: 0, roomCards: cards, reason: '还差 ' + (10 - (diff % 10)) + ' 手' };
-  }
-  const nextBase = base + n * 10;
-  const next = cards + n;
-  await updateProfileDoc(profile._id, { room_cards: next, bonus_base: nextBase });
-  await db.collection(C.ledger).add({
-    data: { owner_id: uid, delta: n, reason: 'hand_bonus', token: 'hands:' + nextBase, balance_after: next, created_at: nowIso() }
+  return runTx(async t => {
+    // 事务内重读并重算：hands/base 只以事务内快照为准（并发 saveRecord 会推进它们）
+    const prof = await txnGet(t, C.profile, profile._id);
+    if (!prof) throw bizFail({ ok: false, reason: '档案不存在' });
+    const cards = profileBal(prof);
+    const hands = Number(prof.total_hands) || 0;
+    const base = Number(prof.bonus_base) || 0;
+    const diff = Math.max(0, hands - base);
+    const n = Math.min(5, Math.floor(diff / 10));
+    if (n <= 0) {
+      return { ok: true, gained: 0, roomCards: cards, reason: '还差 ' + (10 - (diff % 10)) + ' 手' };
+    }
+    const nextBase = base + n * 10;
+    const next = cards + n;
+    // 幂等：相同 token 的确定性流水已存在 → 不再发（bonus_base 已推进过，口径自洽）
+    if (await txnGet(t, C.ledger, ledgerDocId(uid, 'hands:' + nextBase))) {
+      return { ok: true, gained: 0, roomCards: cards, reason: '已发放' };
+    }
+    await t.collection(C.profile).doc(profile._id).update({
+      data: { room_cards: next, bonus_base: nextBase }
+    });
+    await t.collection(C.ledger).doc(ledgerDocId(uid, 'hands:' + nextBase)).set({
+      data: { owner_id: uid, delta: n, reason: 'hand_bonus', token: 'hands:' + nextBase, balance_after: next, created_at: nowIso() }
+    });
+    return { ok: true, gained: n, roomCards: next };
   });
-  return { ok: true, gained: n, roomCards: next };
 }
 
+/**
+ * 战绩上报（001 契约）：插入战绩行 + 档案累计（total_hands/wins/net）同事务推进。
+ * 战绩行是纯追加写（无幂等键），事务内 add 后把生成的 _id 回填进返回 doc。
+ */
 async function rpcRecordHand(uid, p) {
   if (!uid) return { ok: false, reason: '未登录' };
   const row = (p && p.p_row) || {};
@@ -171,27 +321,43 @@ async function rpcRecordHand(uid, p) {
     won,
     created_at: nowIso()
   };
-  const add = await db.collection(C.record).add({ data: doc });
-  doc._id = add && add._id;
+  // 事务外拿档案 _id 只用于事务内 doc 定位；累计值不信事务外快照，事务内重读
   const profile = await getProfile(uid);
-  if (profile) {
-    await updateProfileDoc(profile._id, {
-      total_hands: (Number(profile.total_hands) || 0) + 1,
-      total_wins: (Number(profile.total_wins) || 0) + (won ? 1 : 0),
-      total_net: (Number(profile.total_net) || 0) + net
-    });
-  }
+  const res = await runTx(async t => {
+    const add = await t.collection(C.record).add({ data: doc });
+    if (profile) {
+      const prof = await txnGet(t, C.profile, profile._id);
+      if (prof) {
+        await t.collection(C.profile).doc(profile._id).update({
+          data: {
+            total_hands: (Number(prof.total_hands) || 0) + 1,
+            total_wins: (Number(prof.total_wins) || 0) + (won ? 1 : 0),
+            total_net: (Number(prof.total_net) || 0) + net
+          }
+        });
+      }
+    }
+    return add;
+  });
+  doc._id = res && res._id;
   return doc;
 }
 
+/**
+ * 原子建房（003/005 契约）：余额校验 + 房号占用探测 + 扣卡 + 流水 + 建房
+ * **同一事务**完成。此前「先 add 房间、再扣卡」两段分离，扣卡失败会留下
+ * 免卡孤儿房；事务化后任一步 bizFail 全部回滚，不留任何中间态。
+ * 房间文档改用确定性 _id = 'room_' + 房号：事务内不支持 .where()，房号占用
+ * 检查改为 doc(roomId) 探测，_id 唯一性天然防两个并发请求建出同号房。
+ */
 async function rpcCreateRoom(uid, p) {
   if (!uid) return { ok: false, reason: '未登录' };
   const profile = await getProfile(uid);
   if (!profile) return { ok: false, reason: '档案不存在' };
-  const cards = Number(profile.room_cards) || 0;
-  if (cards < 1) return { ok: false, reason: '房卡不足', roomCards: cards };
   const maxPlayers = Math.min(9, Math.max(2, Number(p.p_max) || 6));
-  const durationMin = Math.max(0, Number(p.p_dur) || 0);
+  // p_dur 夹取 0..600 分钟：客户端时长选项只有 不限/30/60/90，超出上限的值
+  // 一定是异常/恶意输入——不夹取等于「传个大数就能长期占房」。
+  const durationMin = Math.min(600, Math.max(0, Number(p.p_dur) || 0));
   // 赛制（005）：好友房可以是普通玩法（cash）或 SNG 淘汰赛（sng）。
   // 客户端参数一律夹取：game_mode 只认两个值，blind_up_sec 钳 30..600 秒，
   // 非 sng 的房间恒为 0（普通玩法不涨盲）。
@@ -199,32 +365,53 @@ async function rpcCreateRoom(uid, p) {
   const blindUpSec = gameMode === 'sng'
     ? Math.min(600, Math.max(30, Number(p.p_blind) || 180))
     : 0;
-  let roomNo = '';
-  let created = null;
-  for (let i = 0; i < 5 && !created; i++) {
-    roomNo = String(100000 + Math.floor(Math.random() * 900000));
+  const cardsOut = profileBal(profile);
+  if (cardsOut < 1) return { ok: false, reason: '房卡不足', roomCards: cardsOut };
+  for (let i = 0; i < 5; i++) {
+    const roomNo = String(100000 + Math.floor(Math.random() * 900000));
+    const roomId = 'room_' + roomNo;
+    // 事务外按数据字段预查房号占用：命中直接换号，别为一个坏号白开一次事务。
+    // 历史房间行是自动 _id（事务内探不到），这道预查同时兜住历史行。
     if (await findOne(C.room, { room_no: roomNo })) continue;
-    const doc = {
-      owner_id: uid, room_no: roomNo, mode: 'friend',
-      max_players: maxPlayers, duration_min: durationMin,
-      game_mode: gameMode, blind_up_sec: blindUpSec,
-      status: 'active', created_at: nowIso(), expires_at: null, last_hand_at: null
-    };
-    const add = await db.collection(C.room).add({ data: doc });
-    doc._id = add && add._id;
-    created = doc;
+    try {
+      return await runTx(async t => {
+        // 事务内重读余额：只信事务快照（事务外读值可能已被并发扣空）
+        const prof = await txnGet(t, C.profile, profile._id);
+        if (!prof) throw bizFail({ ok: false, reason: '档案不存在' });
+        const cur = profileBal(prof);
+        if (cur < 1) throw bizFail({ ok: false, reason: '房卡不足', roomCards: cur });
+        // 事务内再探同号房：预查与本事务之间可能有人抢先建了这个号 → 换号重试
+        if (await txnGet(t, C.room, roomId)) throw bizFail({ ok: false, __retry: true });
+        // 同 uid 同 token 已有扣卡流水（与幂等口径一致）→ 这个号已被账务占过，换号
+        if (await txnGet(t, C.ledger, ledgerDocId(uid, roomNo))) {
+          throw bizFail({ ok: false, reason: '房间号冲突' });
+        }
+        const next = cur - 1;
+        const roomDoc = {
+          owner_id: uid, room_no: roomNo, mode: 'friend',
+          max_players: maxPlayers, duration_min: durationMin,
+          game_mode: gameMode, blind_up_sec: blindUpSec,
+          status: 'active', created_at: nowIso(), expires_at: null, last_hand_at: null
+        };
+        await t.collection(C.profile).doc(profile._id).update({ data: { room_cards: next } });
+        await t.collection(C.ledger).doc(ledgerDocId(uid, roomNo)).set({
+          data: { owner_id: uid, delta: -1, reason: 'consume_room', token: roomNo, balance_after: next, created_at: nowIso() }
+        });
+        await t.collection(C.room).doc(roomId).set({ data: roomDoc });
+        return {
+          ok: true, room_no: roomNo, roomCards: next,
+          max_players: maxPlayers, duration_min: durationMin,
+          game_mode: gameMode, blind_up_sec: blindUpSec
+        };
+      });
+    } catch (e) {
+      // 只有 __retry 标记的「事务内房号被抢先」才换号重试；余额不足是 bizFail
+      // 返回值（runTx 收网）不会到这；其它异常原样上抛由 exports.main 统一收网
+      if (e && ((e.biz && e.biz.__retry) || (e.cause && e.cause.biz && e.cause.biz.__retry))) continue;
+      throw e;
+    }
   }
-  if (!created) return { ok: false, reason: '房间号生成失败，请重试' };
-  const next = cards - 1;
-  await updateProfileDoc(profile._id, { room_cards: next });
-  await db.collection(C.ledger).add({
-    data: { owner_id: uid, delta: -1, reason: 'consume_room', token: roomNo, balance_after: next, created_at: nowIso() }
-  });
-  return {
-    ok: true, room_no: roomNo, roomCards: next,
-    max_players: maxPlayers, duration_min: durationMin,
-    game_mode: gameMode, blind_up_sec: blindUpSec
-  };
+  return { ok: false, reason: '房间号生成失败，请重试' };
 }
 
 async function rpcCloseRoom(uid, p) {
@@ -287,12 +474,24 @@ async function rpcListRoomReplays(uid, p) {
   return { ok: true, rows };
 }
 
+/**
+ * 解散房间（002 契约）：真删（区别于 closeRoom 的软结束）。
+ * review P1-5 修复两处残留：
+ *   1. 座位行必须连带清掉——房间删了但 poker_room_seats 里该房号的行还活着，
+ *      下一个拿到同号的新房间会被旧座位行干扰（seat 表按 room_no 查询，
+ *      幽灵座位会混进新房的状态判定）。座位行全属该房，逐行 remove。
+ *   2. replay 改按 { room_no } 全删（不限定 owner）：服务端有全库删除权限，
+ *      与 closeRoom 判 has（按 room_no 查 replay）同一个房间口径，防遗漏
+ *      「历史写入方 != 当前房主」的复盘行。
+ */
 async function rpcPurgeRoom(uid, p) {
   if (!uid) return { ok: false, reason: '未登录' };
   const roomNo = p && p.p_room;
   const room = await findOne(C.room, { room_no: roomNo, owner_id: uid });
   if (!room) return { ok: false, reason: '无权限' };
-  const replays = await getAll(C.replay, { owner_id: uid, room_no: roomNo });
+  const seats = await getAll(C.seat, { room_no: roomNo });
+  for (const s of seats) await db.collection(C.seat).doc(s._id).remove();
+  const replays = await getAll(C.replay, { room_no: roomNo });
   for (const r of replays) await db.collection(C.replay).doc(r._id).remove();
   await db.collection(C.room).doc(room._id).remove();
   return { ok: true };

@@ -32,6 +32,9 @@ class ReplayScene extends Scene {
     this.loading = true;
     this.tab = 'all';        // 街次过滤
     this.godView = false;    // 亮牌视角（只亮摊牌过的座位，见 draw）
+    // 复盘页也可能从好友房分享链接进来（params.room），转发分享时透传房号。
+    // 放在 record 早退之前：高光单条记录直接进场景时也要带 room。
+    this.room = this.params.room || '';
     // 从战绩页的高光徽章进来时直接看单条（高光自带 events，不依赖 replay 缓存）
     if (this.params.record) {
       this.list = [this.params.record];

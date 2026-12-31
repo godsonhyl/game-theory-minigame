@@ -65,10 +65,26 @@ function codeToStr(code) {
   return (r < 0 || s < 0) ? code : P.RANK_DISPLAY[r] + P.SUIT_CHARS[s];
 }
 
+/**
+ * 秒数 → 涨盲间隔展示文案。
+ * < 60 秒 → 「N 秒」；整除 60 → 「N 分钟」；否则保留一位小数（去尾零）。
+ * 例：45 →「45 秒」、180 →「3 分钟」、210 →「3.5 分钟」、120 →「2 分钟」。
+ * 旧写法 `Math.round(s/60) + ' 分钟'` 会把 45 秒显示成「1 分钟」、210 秒成「4 分钟」，
+ * 与建房时选的「3.5 分钟涨盲」对不上，故统一走这里。
+ */
+function fmtMinutes(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return s + ' 秒';
+  if (s % 60 === 0) return (s / 60) + ' 分钟';
+  const m = Math.round(s / 60 * 10) / 10;   // 一位小数，去尾零（2.0 → 2）
+  return (m % 1 === 0 ? String(Math.round(m)) : String(m)) + ' 分钟';
+}
+
 module.exports = {
   fmtBlind,
   fmtStack,
   fmtRemain,
+  fmtMinutes,
   actLabel,
   actClsOf,
   codeToStr

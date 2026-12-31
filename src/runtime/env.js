@@ -86,6 +86,9 @@ function getWindowMetrics() {
   let height = 428;
   let pixelRatio = 1;
   let safeArea = null;
+  // 右上角胶囊（退出/菜单）：layout 避让需要它的逻辑坐标。
+  // 取不到（老基础库 / Node 单测 mock 无此 API）时保持 null，调用方按 0 处理。
+  let menu = null;
   try {
     const info = wx && wx.getWindowInfo ? wx.getWindowInfo() : wx && wx.getSystemInfoSync();
     if (info) {
@@ -95,7 +98,18 @@ function getWindowMetrics() {
       safeArea = info.safeArea || null;
     }
   } catch (e) { /* 使用默认横屏尺寸 */ }
-  return { width, height, pixelRatio, safeArea };
+  try {
+    // width/height 必须同向量纲：胶囊返回的是窗口逻辑像素，width<=0 视为无效坐标，
+    // 避免开发工具异常值把按钮挤出屏。
+    if (wx && wx.getMenuButtonBoundingClientRect) {
+      const r = wx.getMenuButtonBoundingClientRect();
+      if (r && typeof r.width === 'number' && r.width > 0
+        && typeof r.height === 'number' && r.height > 0) {
+        menu = { width: r.width, height: r.height, top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+      }
+    }
+  } catch (e) { /* 容错：胶囊信息不可用时不避让 */ }
+  return { width, height, pixelRatio, safeArea, menu };
 }
 
 function showToast(title, icon, duration) {

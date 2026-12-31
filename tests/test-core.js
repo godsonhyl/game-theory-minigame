@@ -866,6 +866,131 @@ console.log('\n【8c】涨盲快照透传（批④）：snapshot 含 sb/bb，loa
   ok(g3.bb === 20 || g3.bb === 10, 'loadSnapshot 旧快照无 sb/bb 时兜底（不崩，bb=' + g3.bb + '）');
 }
 
+console.log('\n【8d】镜像快照日志回填（review P1-3：好友端 game.log 不再恒空）');
+{
+  // 真实引擎构造快照：4 人桌开局 + 几个动作，验证日志原样回填 + 座位号重映射
+  // 我在房间座位 2 → 镜像后本地 0 号位；房座位 0→1、1→2、2→0、3→3
+  const src = P.createGame({
+    players: [mkPlayer(0, 1000, true), mkPlayer(1, 1000), mkPlayer(2, 1000, true), mkPlayer(3, 1000)],
+    sb: 10, bb: 20, dealerSeat: 0, seed: 'logmirror'
+  });
+  src.startHand();
+  // 推进几个动作（4 人桌 dealer=0，btn=1/SB=2/BB=3，翻前从座位0起）；
+  // 谁先行动受 dealerSeat 配置影响，统一用「合法动作优先过牌、否则跟注」推进，
+  // 而不是写死座位——盲注位错动会断言路径而非引擎路径。
+  src.act(src.actionSeat, src.legalActions(src.actionSeat).canCheck ? 'check' : 'call', 0);
+  src.act(src.actionSeat, src.legalActions(src.actionSeat).canCheck ? 'check' : 'call', 0);
+  src.act(src.actionSeat, src.legalActions(src.actionSeat).canCheck ? 'check' : 'call', 0);
+  const snap = src.snapshot();
+  ok(Array.isArray(snap.log) && snap.log.length > 0, 'snapshot 带 log（动作 + 本手标记）');
+  // 合成快照里手数标记也带：startHand 必然写了 `—— 第 1 手 · 翻牌前 ——`
+  ok(snap.log.some(e => /第 1 手/.test(String(e.text || ''))), 'snapshot.log 含本手标记文本');
+
+  // 镜像装载：用空 players 的 game 复用 loadSnapshot（与 8b 同口径）
+  const gm = P.createGame({ players: [], sb: 10, bb: 20, dealerSeat: 0, seed: 'm-log' });
+  // 装载前故意给 events 残留几条（证明 loadSnapshot 会清空，不只靠 `events || []` 兜底）
+  gm.events = [{ type: 'hand_start', seq: 0, handNo: 0 }, { type: 'action', seq: 1, handNo: 0 }];
+  ok(gm.events.length === 2, '装载前 gm.events 有残留（模拟上一手未清）');
+
+  ok(gm.loadSnapshot(snap, 2) === true, 'loadSnapshot 装载带 log 的快照成功');
+  // 真实快照：log 长度对齐（snap 已是 slice(-40)，gm 也取 slice(-40)，长度一致）
+  eq(gm.log.length, snap.log.length, '镜像端 game.log 长度 === snap.log.length');
+  // t/kind 按下标逐条对照：除 text 经 remap 改动外，其余字段必须原样
+  ok(gm.log.every((e, i) => (e.t === undefined ? snap.log[i].t === undefined : e.t === snap.log[i].t) &&
+    (e.kind === undefined ? snap.log[i].kind === undefined : e.kind === snap.log[i].kind)),
+    '镜像端逐条 t/kind 与 snap.log 同源一致（缺失不凭空写）');
+  // 本手标记文本仍在（不喊座位号、不会被 remap 改写）
+  ok(gm.log.some(e => /第 1 手/.test(String(e.text || ''))), '镜像端 game.log 仍含本手标记');
+  // 关键断言：我所在房间座位 2 被重映射为本地 0 → 镜像端有 /^座位0\s/ 动作日志
+  //（actionTagEntries 用此 pattern 反推动作标签，原文若仍是 `座位2` 标签会贴错座位）
+  // 4 人桌 dealer=0 → btn=1、SB=2、BB=3，3 个 call 后 `座位2 P2 跟注 10`
+  // 必然在日志里 → 重映射后变成 `座位0 P2 跟注 10`
+  ok(gm.log.some(e => /^座位0\s/.test(String(e.text || ''))),
+    '镜像端有以「座位0」开头的动作日志（房座位2 → 本地 0）');
+
+  // events 被清空（不是靠调用方判空）
+  eq(gm.events.length, 0, 'loadSnapshot 后 gm.events 清空（镜像端无事件流）');
+
+  // 缺失 log 字段 → game.log 为空数组（不崩）
+  const snapNoLog = JSON.parse(JSON.stringify(snap));
+  delete snapNoLog.log;
+  const gm2 = P.createGame({ players: [], sb: 10, bb: 20, dealerSeat: 0, seed: 'm-no-log' });
+  gm2.loadSnapshot(snapNoLog, 2);
+  eq(gm2.log.length, 0, '快照无 log 字段 → 镜像端 game.log 为 []');
+  eq(gm2.events.length, 0, '快照无 log 字段 → events 仍清空');
+
+  // log 非数组（如 null/对象）→ 同样兜底为 []
+  const snapBadLog = JSON.parse(JSON.stringify(snap));
+  snapBadLog.log = null;
+  const gm3 = P.createGame({ players: [], sb: 10, bb: 20, dealerSeat: 0, seed: 'm-bad-log' });
+  gm3.loadSnapshot(snapBadLog, 2);
+  eq(gm3.log.length, 0, '快照 log=null → 镜像端 game.log 为 []');
+
+  // 合成快照：专项验证多座位列表与庄家位文本的重映射 + 入参不可变
+  const synthSnap = {
+    handNo: 1, street: 'preflop', boardCodes: [], pot: 0, currentBet: 0,
+    sb: 5, bb: 10, actionSeat: 2, dealerSeat: 2, sbSeat: 3, bbSeat: 0, pots: [],
+    players: [0, 1, 2, 3].map(s => ({
+      seat: s, id: 'p' + s, name: ['甲', '乙', '丙', '丁'][s], isHuman: s === 0 || s === 2,
+      stack: 1000, bet: 0, committed: 0, folded: false, allIn: false, hole: null, holeCount: 2
+    })),
+    log: [
+      { t: 123, text: '—— 第 1 手 · 翻牌前 ——' },
+      { t: 456, text: '座位2 丙 加注 至 160', kind: 'action' },
+      { t: 789, text: '牌局结束 · 座位0、2 赢得 40', kind: 'win' },
+      { t: 900, text: '庄家位 座位2｜小盲 5｜大盲 10', kind: 'dim' }
+    ]
+  };
+  // myRoomSeat=2 → 本地 0；房座位 0→1、1→2、2→0、3→3
+  const synthLogBefore = JSON.stringify(synthSnap.log);
+  const gm4 = P.createGame({ players: [], sb: 5, bb: 10, dealerSeat: 0, seed: 'm-synth' });
+  gm4.loadSnapshot(synthSnap, 2);
+  eq(gm4.log.length, 4, '合成快照 log 4 条全部回填');
+  // 重映射文本断言（task 给的口径）
+  ok(gm4.log.some(e => e.text === '座位0 丙 加注 至 160'),
+    '动作日志：座位2→0（`座位0 丙 加注 至 160`）');
+  ok(gm4.log.some(e => e.text === '牌局结束 · 座位1、0 赢得 40'),
+    '多赢家列表：座位0→1、2→0（`座位1、0 赢得 40`，顺序保留）');
+  ok(gm4.log.some(e => e.text === '庄家位 座位0｜小盲 5｜大盲 10'),
+    '庄家位文本：座位2→0（`庄家位 座位0｜...`）');
+  // 本手标记不含座位号、原样保留
+  ok(gm4.log.some(e => e.text === '—— 第 1 手 · 翻牌前 ——'),
+    '本手标记文本不含座位号、原样保留');
+  // t/kind 原样保留
+  eq(gm4.log[1].t, 456, '动作日志 t 原样保留');
+  eq(gm4.log[1].kind, 'action', '动作日志 kind 原样保留');
+  eq(gm4.log[2].kind, 'win', '胜利日志 kind 原样保留');
+  eq(gm4.log[3].kind, 'dim', '庄家位日志 kind 原样保留');
+  // 本手标记无 kind（loadSnapshot 不应凭空写 kind）
+  ok(gm4.log[0].kind === undefined, '原日志无 kind → 镜像端不写 kind');
+  // 入参不可变：snap.log 必须仍是原内容（不污染房主快照）
+  eq(JSON.stringify(synthSnap.log), synthLogBefore,
+    'loadSnapshot 不修改入参 snap.log（房主快照可被下一帧 diff 复用）');
+  // 合成快照装载后 events 也清空
+  eq(gm4.events.length, 0, '合成快照 loadSnapshot 后 events 清空');
+
+  // 非对象元素兜底：log 里混入字符串/数字/null，loadSnapshot 按纯文本回填不崩
+  const mixedSnap = {
+    handNo: 1, street: 'preflop', boardCodes: [], pot: 0, currentBet: 0,
+    sb: 5, bb: 10, actionSeat: 0, dealerSeat: 0, sbSeat: 1, bbSeat: 2, pots: [],
+    players: [0, 1, 2].map(s => ({
+      seat: s, id: 'p' + s, name: 'P' + s, isHuman: s === 0, stack: 1000,
+      bet: 0, committed: 0, folded: false, allIn: false, hole: null, holeCount: 2
+    })),
+    log: ['座位1 乙 弃牌', 42, null, { t: 5, text: '座位0 甲 过牌' }]
+  };
+  const gm5 = P.createGame({ players: [], sb: 5, bb: 10, dealerSeat: 0, seed: 'm-mixed' });
+  gm5.loadSnapshot(mixedSnap, 0);
+  eq(gm5.log.length, 4, '混合元素 log 全部回填为 4 条');
+  // 房座位 1→1（我不是 1）、0→0（我是 0），座位号不变
+  eq(gm5.log[0].text, '座位1 乙 弃牌', '字符串元素：按纯文本回填，座位号 remap 后仍 `座位1`');
+  ok(gm5.log[0].t === undefined, '字符串元素：无 t 字段（不凭空写）');
+  eq(gm5.log[1].text, '42', '数字元素 → String(42) = "42"');
+  eq(gm5.log[2].text, '', 'null 元素 → 空串兜底');
+  eq(gm5.log[3].text, '座位0 甲 过牌', '对象元素：text remap（我是 0，座位号不变）');
+  eq(gm5.log[3].t, 5, '对象元素：t 原样保留');
+}
+
 console.log('\n【9】种子复现（事件溯源前提）');
 function dealOf(seed) {
   const gg = P.createGame({

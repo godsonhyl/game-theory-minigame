@@ -132,7 +132,7 @@ function summarize(rec, type) {
   const handName = (me && me.name) || '';
   if (type === 'royal_flush') return '皇家同花顺！';
   if (type === 'quads') return (handName ? '拿到' + handName : '四条');
-  if (type === 'streak5') return '连胜 ' + (rec.streak || 5) + ' 局';
+  if (type === 'streak5') return '连胜 ' + (rec.streak || 5) + ' 手';
   if (type === 'bluff_success') return '诈唬成功，对手弃牌';
   if (type === 'sng_win') return 'SNG 夺冠';
   return handName || '高光时刻';

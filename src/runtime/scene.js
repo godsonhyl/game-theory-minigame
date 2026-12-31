@@ -31,6 +31,10 @@ class SceneManager {
     this.stack = [];
     this.running = false;
     this.lastTs = 0;
+    // 主循环时钟复位标记：onShow/onHide 切后台回来后置 true，
+    // 下一帧 loop 检测到后把 lastTs 重置为当前 now，使 dt 从 0 开始，
+    // 避免切后台期间累积的大 ts 差被 dt clamp 0.05 截断后仍然跳帧。
+    this._resetClock = false;
     this.toastText = '';
     this.toastUntil = 0;
     this.shared = (options && options.shared) || {};
@@ -66,8 +70,11 @@ class SceneManager {
     return top ? top.scene : null;
   }
 
+  // 只保留 canvas toast：系统 toast 会截断到 30 字且与 canvas toast 双层显示，
+  // 长文案（如「至少 2 人才能开始」）在系统 toast 里被裁掉关键信息。
+  // env.showToast 函数仍导出（其它路径可能引用做兼容），但 router 不再调用它。
+  // icon 形参保留，避免调用方签名变化。
   toast(msg, icon) {
-    env.showToast(msg, icon);
     this.toastText = String(msg || '');
     this.toastUntil = Date.now() + 1800;
   }
@@ -115,6 +122,13 @@ class SceneManager {
     const loop = ts => {
       if (!this.running) return;
       const now = typeof ts === 'number' ? ts : Date.now();
+      // 切后台归来：先重置时钟基准，dt 才从 0 起算（不跳帧）。
+      // onShow/onHide 不再直接写 lastTs=Date.now()（那是绝对时间戳，
+      // 与 rAF 回调的相对 ts 混用，切回时 dt 仍可能巨大）。
+      if (this._resetClock) {
+        this._resetClock = false;
+        this.lastTs = now;
+      }
       const dt = Math.min(0.05, Math.max(0, (now - this.lastTs) / 1000));
       this.lastTs = now;
       this.step(dt);

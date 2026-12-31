@@ -192,10 +192,18 @@ class ProfileScene extends Scene {
     });
   }
 
+  /** 签到领卡：rpc 真实契约是已领过仍 ok:true,gained:0,roomCards——判 gained 而非 ok，
+   *  否则会给已领用户 toast「+0 张房卡」。服务端回传的 roomCards 是权威余额，
+   *  回写本地 profile 让本页「房卡 N」立即刷新（不用等下次登录拉档案）。 */
   async _claim() {
     try {
       const res = await auth.claimDailyCards();
-      this.router.toast(res && res.ok ? '已领取每日房卡' : '今日已领取');
+      if (res && res.roomCards != null) {
+        this.router.app.globalData.profile = Object.assign(
+          {}, this.router.app.globalData.profile || {}, { room_cards: res.roomCards });
+      }
+      this.router.toast(res && res.gained > 0
+        ? '已领取每日房卡 +' + res.gained : '今日已领取');
     } catch (e) {
       this.router.toast('领取失败：' + (e && e.message ? e.message : '请重试'));
     }

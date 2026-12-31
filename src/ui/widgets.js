@@ -322,6 +322,12 @@ function topBar(g, input, title, o) {
   const opt = o || {};
   const c = theme.color;
   const h = opt.h || 46;
+  // 右上胶囊 / 刘海安全区在 canvas.resize 时换算成设计坐标 insets，
+  // topBar 按此内缩：返回/主按钮/额外按钮都避开胶囊与刘海，避免被遮挡命中区。
+  // 缺字段 / 默认窗口下 insets 全 0，保持现有布局与按钮命中区不变。
+  const insets = (input && input.view && input.view.insets) || {};
+  const padL = Math.max(0, Number(insets.left) || 0);
+  const padR = Math.max(0, Number(insets.right) || 0);
   g.save();
   g.fillStyle = c.panel;
   g.fillRect(0, 0, theme.DESIGN_W, h);
@@ -337,20 +343,20 @@ function topBar(g, input, title, o) {
   }
   if (opt.back !== false) {
     button(g, input, {
-      x: 12, y: 8, w: 62, h: 30, label: '‹ 返回', fontSize: theme.font.sm,
+      x: 12 + padL, y: 8, w: 62, h: 30, label: '‹ 返回', fontSize: theme.font.sm,
       variant: 'ghost', onClick: () => input._sceneBack ? input._sceneBack() : opt.onBack && opt.onBack()
     });
   }
   if (opt.right) {
     button(g, input, {
-      x: theme.DESIGN_W - 92, y: 8, w: 80, h: 30, label: opt.right,
+      x: theme.DESIGN_W - 92 - padR, y: 8, w: 80, h: 30, label: opt.right,
       fontSize: theme.font.sm, variant: 'gold', onClick: opt.onRight
     });
   }
   // 右上辅助按钮（排在主按钮左侧）：牌桌上的「聊」这类次要入口
   (opt.extras || []).forEach((e, i) => {
     const w = e.w || 56;
-    const x = theme.DESIGN_W - 92 - 6 - (i + 1) * (w + 6);
+    const x = theme.DESIGN_W - 92 - padR - 6 - (i + 1) * (w + 6);
     button(g, input, {
       x, y: 8, w, h: 30, label: e.label, fontSize: theme.font.sm,
       variant: e.variant || 'ghost', onClick: e.onClick

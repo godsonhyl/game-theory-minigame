@@ -22,9 +22,13 @@ class HomeScene extends Scene {
     this._loadRooms();
   }
 
-  /** 从牌桌/复盘页返回时刷新本地派生数据（进度存档、复盘条数） */
+  /** 从牌桌/复盘页返回时刷新本地派生数据（进度存档、复盘条数）并重拉我的房间列表。
+   *  myRooms 在牌桌/复盘页期间可能变动（好友解散/对战结束转入复盘期），返回时若不
+   *  重拉，首页列表会停在过期数据上——_loadRooms 内部已 try/catch 并会 await 登录，
+   *  不会抛错，也不阻塞 onResume 的同步返回。 */
   onResume() {
     this._refreshLocal();
+    this._loadRooms();
   }
 
   /**
@@ -61,13 +65,17 @@ class HomeScene extends Scene {
     return true;
   }
 
-  _aiMode() {
-    this.router.actionSheet(['新手场', '进阶场', '高手场']).then(idx => {
-      if (idx < 0) return;
-      const level = ['rookie', 'advanced', 'expert'][idx];
-      const { TableScene } = require('./table');
-      this.router.push(TableScene, { mode: 'ai', level, max: 6 });
-    });
+  /** AI 对战：两步选择——先难度再人数（与建房的人数档保持同一组桌面尺寸）。
+   *  wx.showActionSheet 上限 6 项，人数 5 档合法；任一步取消（idx < 0）直接放弃。 */
+  async _aiMode() {
+    const di = await this.router.actionSheet(['新手场', '进阶场', '高手场']);
+    if (di < 0) return;
+    const level = ['rookie', 'advanced', 'expert'][di];
+    const sizes = [2, 4, 6, 8, 9];
+    const si = await this.router.actionSheet(sizes.map(n => n + ' 人桌'));
+    if (si < 0) return;
+    const { TableScene } = require('./table');
+    this.router.push(TableScene, { mode: 'ai', level, max: sizes[si] });
   }
 
   _quickStart() {
@@ -101,7 +109,7 @@ class HomeScene extends Scene {
     if (si < 0) return;
     const maxPlayers = sizes[si];
     const gi = await this.router.actionSheet([
-      '普通玩法（可补码 · 不涨盲）', 'SNG 淘汰赛（涨盲 · 打到冠军）'
+      '普通玩法（不涨盲）', 'SNG 淘汰赛（涨盲 · 打到冠军）'
     ]);
     if (gi < 0) return;
     const isSng = gi === 1;
@@ -271,7 +279,15 @@ class HomeScene extends Scene {
       if (!this._ensureLogin()) return;
       try {
         const res = await auth.claimDailyCards();
-        this.router.toast(res && res.ok ? '已领取每日房卡' : '今日已领取');
+        // rpc 真实契约：已领过也返回 ok:true,gained:0,roomCards——判 gained 而非 ok，
+        // 否则会给已领用户 toast「+0 张房卡」。服务端回传的 roomCards 是权威余额，
+        // 回写本地 profile 让首页房卡数立即刷新（不用等下次登录拉档案）。
+        if (res && res.roomCards != null) {
+          this.router.app.globalData.profile = Object.assign(
+            {}, this.router.app.globalData.profile || {}, { room_cards: res.roomCards });
+        }
+        this.router.toast(res && res.gained > 0
+          ? '已领取每日房卡 +' + res.gained : '今日已领取');
       } catch (e) {
         this.router.toast('领取失败：' + (e && e.message ? e.message : '请重试'));
       }

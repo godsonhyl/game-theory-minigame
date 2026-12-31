@@ -8,6 +8,7 @@
 const theme = require('../runtime/theme');
 const W = require('./widgets');
 const P = require('../../logic/core/poker-core.js');
+const tableFormat = require('../../logic/utils/table-format');
 
 const C = theme.color;
 const CX = 463;
@@ -377,7 +378,9 @@ function renderGame(g, hit, scene) {
       });
     }
     // 长按对手面板 → 本桌读数卡
-    if (!isMe) {
+    // 好友端镜像（friend + remoteMode）没有本桌读人统计（stats 不在镜像端累计），
+    // 长按会拿到空读数卡；房主端好友房仍可长按（房主端 _act 喂 stats）。AI/SNG 不受影响。
+    if (!isMe && !(scene.mode === 'friend' && scene.remoteMode)) {
       hit.addHit(x, y, w, h, null, {
         tag: 'opp:' + (p.name || ''),
         onLongPress: () => scene.showOpponentCard(p.seat)
@@ -398,7 +401,9 @@ function renderGame(g, hit, scene) {
     const bw = Math.min(180, 18 + text.length * 12);
     const bh = 24;
     const bx = Math.max(6, Math.min(theme.DESIGN_W - bw - 6, pos.x - bw / 2));
-    const by = seatTop(b.seat) - bh - 4;
+    // 顶栏高 46，气泡顶边钳到 ≥48，留 2px 缝——顶排座位（seatTop 接近 56）
+    // 时气泡会探进顶栏被裁掉，钳制后整体下移不压顶栏。
+    const by = Math.max(48, seatTop(b.seat) - bh - 4);
     W.roundRect(g, bx, by, bw, bh, 10, 'rgba(232,188,106,0.92)', null);
     W.text(g, text, bx + bw / 2, by + 12, {
       size: theme.font.xs, weight: '600', color: '#101d18', align: 'center', maxWidth: bw - 10
@@ -734,7 +739,7 @@ function renderWaiting(g, hit, scene) {
 
   if (scene.mode === 'friend') {
     W.text(g, '房号：' + (scene.room || '未连接') + '  ·  ' + scene.seatCount + ' 人桌'
-      + (scene.sngMode ? '  ·  SNG 淘汰赛（' + Math.round((scene.blindSec || 180) / 60) + ' 分钟涨盲）' : ''),
+      + (scene.sngMode ? '  ·  SNG 淘汰赛（' + tableFormat.fmtMinutes(scene.blindSec || 180) + '涨盲）' : ''),
       CX, y + 44, { size: theme.font.sm, color: C.muted, align: 'center' });
     W.button(g, hit, {
       x: x + 20, y: y + 68, w: 120, h: 28, label: '复制房号', fontSize: theme.font.xs,
@@ -763,7 +768,7 @@ function renderWaiting(g, hit, scene) {
     }
   } else {
     W.text(g, scene.sngMode
-      ? '固定 2000 筹码 · ' + Math.round((scene.blindSec || 180) / 60) + ' 分钟涨盲 · 最后存活夺冠'
+      ? '固定 2000 筹码 · ' + tableFormat.fmtMinutes(scene.blindSec || 180) + '涨盲 · 最后存活夺冠'
       : `难度：${levelName(scene.level)} · 买入 1000 · 盲注 10/20`,
       CX, y + 54, { size: theme.font.sm, color: C.muted, align: 'center' });
   }
@@ -876,7 +881,7 @@ function tableSubtitle(scene) {
   // sngBlindAt 是本地进房时刻，跟房主不同步，倒计时会越走越偏。
   if (scene.sngMode && scene.blindSec > 0) {
     if (scene.remoteMode) {
-      parts.push('每 ' + Math.round(scene.blindSec / 60) + '′ 涨盲');
+      parts.push('每 ' + tableFormat.fmtMinutes(scene.blindSec) + ' 涨盲');
     } else {
       const left = Math.max(0, Math.ceil((scene.sngBlindAt + scene.blindSec * 1000 - Date.now()) / 1000));
       parts.push('涨盲 ' + Math.floor(left / 60) + ':' + (left % 60 < 10 ? '0' : '') + (left % 60));
@@ -903,7 +908,10 @@ function actionTagEntries(game) {
   for (let i = log.length - 1; i >= 0; i--) {
     if (String(log[i].text).indexOf(marker) >= 0) { start = i; break; }
   }
-  const re = /^座位(\d+)\s+\S+\s+(弃牌|过牌|跟注|全下|下注|加注)/;
+  // 引擎日志里「不足额全下」是另一个独立的动作标签（短码全下不重开加注权），
+  // 必须在「全下」前匹配，否则正则交替分支按顺序匹配会先吃掉「全下」二字、
+  // 把「不足额全下」拆错（label 仍是「全下」丢失语义）。
+  const re = /^座位(\d+)\s+\S+\s+(弃牌|过牌|跟注|不足额全下|全下|下注|加注)/;
   for (let i = start; i < log.length; i++) {
     const m = re.exec(String(log[i].text || ''));
     if (m) out[Number(m[1])] = { label: m[2], at: log[i].t || 0 };
@@ -936,7 +944,9 @@ function flashPhase(at, now) {
 
 const ACTION_TONE = {
   '弃牌': 'dim', '过牌': 'muted', '跟注': 'blue',
-  '下注': 'gold', '加注': 'gold', '全下': 'orange'
+  '下注': 'gold', '加注': 'gold', '全下': 'orange',
+  // 不足额全下（短码全下不重开加注权）：按强动作着色，区别于纯全下的橙色更强。
+  '不足额全下': 'orange'
 };
 
 function actionColor(label) {

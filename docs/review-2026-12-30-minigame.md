@@ -656,3 +656,42 @@ runtime 274 → **280**：`waitSplitMyRow(9)===true`、`(2/6/8)===false`；`open
 
 `npm test` 14 套件全绿：engine 372 / **runtime 280** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / card-ui 37 / 语法 75 文件 / check-minigame 18 / pack-rules 23 / cloud-migration 38。12 张预览 2x 重生成，肉眼复核 05（「点数字自定义」与加注至同行、不与预设档/底牌相交）、11（9 人分裂分行）、12（8 人并回两列）。版本号 0.5.3 三处同步（`package.json` / `pack.js` / `upload.js`）。
 
+
+## 17. 2026-12-31 全量 review 修复批（0.5.5）
+
+> 范围：对 0.5.2（`bf0beb8`）全量 review 后的 P0/P1/P2/P3 清单逐项修复；5 个子任务并行（运行时/首页/牌桌/云函数/引擎），主会话统一验收。
+
+### 17.1 P0 阻断
+
+- **邀请链接冷启动退路**：分享链接 `reLaunch` 后场景栈只剩 1 层，「房间不存在 / 进入失败 / 离开房间」走 `router.back()` 返回 false 会卡死在桌页。新增 `TableScene._exitToHome()`：back 失败且 `reLaunch` 存在时 `reLaunch(HomeScene)` 兜底；`_enterFriend` 两个失败分支与 `leaveRoom` 都改走它；`openSettings` 的「离开牌桌」在好友房走 `beforeBack()` 保留确认弹窗。
+- **好友端结算不再显示房主数据**：房主结算广播新增 `summaryBySeat`（按房间座位号逐座一份）；好友端 `_summaryForGuest(state)` 优先取自己那份，回退本地现算；`sngMode` 时回写 `sngPlacement`。`shareResult` 改为三档文案（赢 / `net===0` 打平 / 亏），不再出现「赢了 0」。
+
+### 17.2 P1
+
+- **限时房间 `roomEndAt` 口径统一**：`_computeRoomEndAt(durMin, createdAt)` 以房间行 `created_at` 为基（两端算出的到点一致）；`_enterFriend` 读 `room.duration_min/created_at`；等待室到点也结束（房主 `closeRoom` + 离房，不生成假结算）；房主广播 waiting/playing/ended 快照都带 `roomEndAt`，好友端同步。
+- **好友选座避开房主机器人 + 在座人数去重**：`_usedRoomSeats(rows, hostState)` 合并真人行与房主广播 waiting 里的机器人座位；`_occupiedCount` 用 Set 按座位号去重，不再把人/机重叠座位算两遍。
+- **好友端镜像日志回填（引擎）**：`loadSnapshot` 把 `snap.log` 按座位重映射（房座位号 → 本地座位号，支持 `座位0、2` 多座位列表，未知座位原样保留）复制为全新对象回填 `game.log`，并清空 `game.events`（镜像端无事件流）；不修改入参快照。`table-render.actionTagEntries` 正则补 `不足额全下` 与 `下注`，`_markNewRemoteLog` 用本机时钟给新增条目打 `t` 驱动脉冲高亮。
+- **好友端倒计时与读数卡**：房主 playing 广播带 `turnDeadline`（我行动 → `TICK_MAX`，远端真人 → `ACTION_TIMEOUT_SEC`）；好友端 `remoteDeadline → tickLeft` 显示剩余秒数；`showOpponentCard` 在 `remoteMode` 直接返回 null，渲染层长按命中同步关闭。
+- **云函数写 rpc 事务化**：`cloudfunctions/pokerApi/index.js` 的 5 个写 rpc（consume / claimDaily / claimHands / recordHand / createRoom）走 `db.runTransaction`；事务内不支持 `.where()`，幂等流水改用确定性 `_id`（`ledgerDocId(uid, token)`）+ 事务外旧流水预查；建房房间文档 `_id = 'room_' + 房号`，`p_dur` 夹取 0..600 分钟；`getAll` 用 `.skip()` 分页（单页 1000，上限 20000 行）；`rpcPurgeRoom` 连带清 `poker_room_seats` 座位行，replay 按 `room_no` 全删。
+- **高光一手一条**：`_onHandEnd` 落过高光记录 `_highlightHandNo`，`_sngCheckFinalize` 夺冠分支在同一手跳过重复入档；`highlight-store.summarize` 的 streak5 文案「连胜 N 局」改「连胜 N 手」。
+
+### 17.3 P2
+
+- **SNG 涨盲封顶 + 分钟格式化**：`sngBlindCap() = max(30, min(30×16, buyIn/2))`（480），到达后 `sngBlindCapped = true` 只 toast 一次并停止翻倍（`startGame`/`restart` 复位）；涨盲间隔文案统一 `table-format.fmtMinutes()`（45→「45 秒」、180→「3 分钟」、210→「3.5 分钟」）。
+- **首页/战绩**：赛制选项「普通玩法（可补码 · 不涨盲）」→「普通玩法（不涨盲）」（好友房补筹未实现）；签领房卡按 `gained` 区分 toast 并回写 `globalData.profile.room_cards`；AI 对战两步选择（难度 3 档 → 人数 5 档 `[2,4,6,8,9]`，均 ≤6 项）；`onResume` 重拉我的房间。
+- **安全区/胶囊避让**：`env.getWindowMetrics` 增加 `menu`（`getMenuButtonBoundingClientRect`），`GameCanvas.resize` 换算设计坐标 `insets {left, top, right}`，`widgets.topBar` 按 insets 内缩返回键/右侧按钮与 extras；默认 926×428 窗口全 0，布局不变。
+- **气泡/合规文案**：快捷聊天气泡顶边钳到 ≥48 不压顶栏；每日一题底部合规文案 y 388 → 398（让开结果面板底边 386）。
+- **进度存档补全**：`_saveProgress` 增加 `level/buyTotal/blindSec/sngBlindLevel/sngPlaces/sngNextPlace/sngBlindLeftMs`；恢复时 `_restoreBaseFields` 在 `startGame` 前复原基础参数，`_applyRestoreSng` 在 `startGame` 后装回赛制状态；恢复期间 `_restoringSng` 让淘汰记账静默（不弹「被淘汰」toast/不提前终局，名次表以存档真值为准）。
+- **死代码 / 时钟 / toast**：删除 `toggleSound`；`SceneManager.toast` 只留 canvas toast（`env.showToast` 不再双层显示）；主循环 `_resetClock` 在 onShow/onHide 后下一帧重置 `lastTs`，不再混用绝对时间戳与 rAF 时间戳；复盘页 `this.room` 透传给分享。
+
+### 17.4 P3 文档
+
+`CLAUDE.md` 对齐：14 套件、引擎 403 项、预览 11 张、迁移 000~005、打包版本 0.5.5；新增约定 16~20（`_exitToHome`、insets、镜像日志回填、好友端权威字段、云函数事务化）。
+
+### 17.5 测试与基线（0.5.5）
+
+- test-core 372 → 403（+31，【8d】镜像快照日志回填）
+- test-minigame-runtime 274 → 329（+55，§23.1~23.12：出口/结算按座位/限时/选座/镜像日志/倒计时/读数卡/高光幂等/涨盲封顶/分享打平/进度存档/SNG 恢复静默）
+- test-cards 138 → 147（+9，首页赛制文案 + 领卡回写 + AI 两步选择）
+- test-cloud-integration 47 → 52（+5，云函数事务化/purge 清座位/p_dur 夹取/分页守卫）
+- `npm test` 14 套件全绿（EXIT=0）；`node --check cloudfunctions/pokerApi/index.js` 通过；引擎双副本 `cmp` 一致；版本号 0.5.5（合并远端 0.5.3/0.5.4 之后）。

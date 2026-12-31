@@ -23,7 +23,7 @@
 ├── tests/                      全部测试（tests/legacy 为旧页面时代归档，不纳入 npm test）
 ├── scripts/                    校验与工具（scripts/legacy 为 WXML 视觉回归归档）
 ├── prototype/                  浏览器可玩原型（对照参考）
-├── docs/ migrations/           文档与云端 SQL 迁移（000~004）
+├── docs/ migrations/           文档与云端 SQL 迁移（000~005）
 ├── pack.js / upload.js         打包 / miniprogram-ci 上传（type=miniGame）
 └── private.<AppID>.key         上传密钥（.gitignore，禁止入库）
 ```
@@ -42,22 +42,27 @@
 10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-render.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
 11. **配色与牌面样式只在 `src/runtime/theme.js` + `widgets.card()`**：新增颜色先看 `theme.color` 有没有现成键，不要在渲染代码里写死十六进制；牌面的花色一律用 `widgets.suitShape()` 矢量画（**不要**改回 ♠♣♦♥ 字体字形——各字体字号占比/基线不同，四花会大小不一）；`card()` 的 `opt.tuck` 传**数字**（被面板压住的像素高），字与花都收进可见区，`npm run test:card-ui` 守这条。
 12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 12 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
-13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
+13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && !!params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。涨盲有封顶 `sngBlindCap()` = `max(初始bb=30, min(30×16, buyIn/2))`（=480），到达后 `sngBlindCapped=true` 只 toast 一次并停止翻倍；涨盲间隔文案统一走 `table-format.fmtMinutes()`（秒→「N 秒 / N 分钟 / N.N 分钟」）。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
 14. **等待室预建的 `game` 不能直接开打**：`_pollFriend` 在 waiting 阶段会 `_buildGame()` 预建一份「只有房主在座」的局并用它渲染座位，房主点开局时必须 `startGame({ humanSeats, names })` 按云端在线行（`roomSync.poll` 的 `isOnline`）**重建**，否则新入座的好友仍是 `sittingOut` → `startHand` 报人数不足（SNG 下还会误走终局名次）。`startHand` 失败时 SNG 走 `_abortToWaiting()` 退回等待室，**不要**调 `_sngDetectEliminations/_sngFillMissingPlaces`。
-15. **`wx.showActionSheet` 最多 6 项**：超过真机直接 `fail`（表现为点了没反应）。菜单超过 5 个可选项时按「5 个 + 1 个翻页/返回」分页（见 `HomeScene._myRooms(page)`），索引严格按当前页 `list` 取。
+15. **`wx.showActionSheet` 最多 6 项**：超过真机直接 `fail`（表现为点了没反应）。菜单超过 5 个可选项时按「5 个 + 1 个翻页/返回」分页（见 `HomeScene._myRooms(page)`），索引严格按当前页 `list` 取。AI 对战入口是两步选择（先难度 3 档、再人数 5 档 `[2,4,6,8,9]`），均 ≤6 项。
 16. **等待室「我」的分行按奇偶自适应**（`waitSplitMyRow(total)`）：总数奇数才让「你（我）」独占一行 + 其余两列，偶数总数并回两列网格（我在左上第一格仍用金框/金色/「你（我）」区分）。不要改回无条件分行，也不要让「我」和好友用同一套样式。
 17. **加注面板默认最小加注，自定义入口在金额热区**：`openRaise()` 初始值取 `legal.minRaiseTo`（不要回到区间中点）；金额旁「点数字自定义」+ 热区 `raise:custom` → `openCustomRaise()`，输入越界要夹取并 toast 说明区间，不能静默生效。
+18. **退出回首页走 `_exitToHome()`**：好友房分享链接冷启动时栈深可能只剩 1（首页被 `_enterFriend` 覆盖），`router.back()` 返回 false——`_exitToHome()` 在 back 失败且 `reLaunch` 存在时 `reLaunch(HomeScene)` 兜底（mock 路由只有 back 时靠 typeof 守卫不报错）。
+19. **安全区/胶囊避让**：`GameCanvas.resize()` 把 `safeArea` 与 `wx.getMenuButtonBoundingClientRect()` 换算成设计坐标 `view.insets = {left, top, right}`（默认 926×428 窗口全 0），`widgets.topBar` 按 insets 内缩返回键与右侧按钮，避免被刘海/胶囊遮挡命中区。
+20. **好友端镜像日志回填**：`loadSnapshot` 把 `snap.log` 按座位重映射（房座位号→本地座位号）复制成全新对象回填进 `game.log`，并清空 `game.events`（镜像端无事件流）。好友端 `_markNewRemoteLog` 用本机时钟给新增条目打 `t` 驱动动作标签/脉冲高亮；好友端动作标签与长按读数卡在 `remoteMode` 下关闭（`showOpponentCard` 直接返回 null）。
+21. **好友端权威字段由房主广播**：`turnDeadline`（远端行动截止时间戳→好友端 `remoteDeadline` 倒计时 `tickLeft`）、`roomEndAt`（限时到点，房主 waiting/playing 均广播，好友端同步）、`summaryBySeat`（结算时按座位下发，好友端 `_summaryForGuest` 取自己那份，不再显示房主摘要）。`roomEndAt` 由 `_computeRoomEndAt(room.duration_min, room.created_at)` 统一口径（以 created_at 为基，两端一致）。
+22. **云函数写 rpc 事务化**：`cloudfunctions/pokerApi/index.js` 的 5 个写 rpc（consume/claimDaily/claimHands/recordHand/createRoom）走 `db.runTransaction`；事务内不支持 `.where()`，幂等流水改用确定性 `_id`（`ledgerDocId(uid, token)`）+ 事务外旧流水预查；建房房间文档 `_id='room_'+房号`；`getAll` 用 `.skip()` 分页（单页 1000，上限 20000 行）；`rpcPurgeRoom` 连带删 `poker_room_seats` 座位行；`p_dur` 夹取 0..600 分钟。改云函数后手动跑 `node --check cloudfunctions/pokerApi/index.js`（`check-js-syntax` 不覆盖 cloudfunctions/）。
 
 ## 常用命令
 
 ```bash
-npm test                 # 13 个套件全跑（引擎/小游戏运行时/房卡/云规范/好友房同步/对手统计/高光/SDK/存储/语法/架构/打包/迁移）
-npm run test:engine      # 372 项引擎断言
+npm test                 # 14 个套件全跑（引擎/小游戏运行时/房卡/卡面UI/云规范/好友房同步/对手统计/高光/SDK/存储/语法/架构/打包/迁移）
+npm run test:engine      # 403 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 12 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.1.0.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.5.5.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

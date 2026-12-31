@@ -56,8 +56,9 @@ function start() {
 
   const wx = env.getWx();
   if (wx) {
-    if (wx.onShow) wx.onShow(() => { mgr.lastTs = Date.now(); });
-    if (wx.onHide) wx.onHide(() => { mgr.lastTs = Date.now(); });
+    // 切后台/回前台：置复位标记，下一帧 loop 重置 lastTs（见 scene.js start）。
+    if (wx.onShow) wx.onShow(() => { mgr._resetClock = true; });
+    if (wx.onHide) wx.onHide(() => { mgr._resetClock = true; });
     if (wx.showShareMenu) {
       try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) { /* 老基础库忽略 */ }
     }
@@ -65,7 +66,9 @@ function start() {
     if (wx.onShareAppMessage) {
       wx.onShareAppMessage(() => {
         const cur = mgr.current();
-        const room = cur && cur.room;
+        // 兼容复盘页（cur.room 由 onEnter 设置）与牌桌页（cur.params.room）：
+        // 复盘页 params.room 也可能是从好友房分享链接带过来的，转发要继续透传。
+        const room = cur && (cur.room || (cur.params && cur.params.room)) || '';
         return {
           title: room ? `来「概率与博弈」好友房一起打牌，房号 ${room}` : '概率与博弈 · 微信小游戏',
           query: room ? 'room=' + room : ''

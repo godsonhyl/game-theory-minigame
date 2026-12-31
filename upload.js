@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.4',
-  desc: '加注自定义提示随金额宽度自适应 + 等待室「我」自适应分行',
+  version: '0.5.5',
+  desc: 'review 修复批 + 等待室「我」自适应分行 + 加注自定义提示',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

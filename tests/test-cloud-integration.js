@@ -76,6 +76,21 @@ const RPC_NAMES = ['poker_consume_room_card', 'poker_claim_daily', 'poker_claim_
 RPC_NAMES.forEach(n => ok(apiFnSrc.indexOf("'" + n + "'") >= 0, '云函数实现 rpc：' + n));
 ok(apiFnSrc.indexOf('FROM_OPENID') >= 0, '云函数在环境共享下取 FROM_OPENID 作为用户身份');
 ok(/ALLOWED_APPIDS/.test(apiFnSrc), '云函数校验调用方 AppID 白名单');
+/* ---- 云函数写 rpc 事务化 + 修复项守卫（review P1-5，2026-12-31） ----
+ * 云函数无法在本地测试里真实跑（需要云端环境），静态守卫兜住四个关键形态：
+ *   ① 写 rpc 必须走 db.runTransaction——「查余额→update→add 流水」三段普通写
+ *      中间任一步失败都留半截状态（免卡孤儿房 / 扣卡无流水）；
+ *   ② 幂等流水用确定性 _id（ledgerDocId）：事务内不支持 .where() 查询，
+ *      幂等只能靠 doc(id) 探测 + set 写入，_id 唯一性复刻 PG UNIQUE 索引；
+ *   ③ purge 必须连带删座位行（C.seat）——房间删了座位行不删，同号新房
+ *      会被幽灵座位行干扰；
+ *   ④ p_dur 夹取上限 600 分钟 / getAll 分页（.skip()）防 1000 行静默截断。 */
+ok(apiFnSrc.indexOf('runTransaction') >= 0, '云函数写 rpc 走 db.runTransaction（三段普通写已收口）');
+ok(apiFnSrc.indexOf('ledgerDocId') >= 0, '云函数用确定性流水 _id（ledgerDocId）做事务内幂等');
+const purgeSrc = (apiFnSrc.match(/async function rpcPurgeRoom[\s\S]*?\n}/) || [''])[0];
+ok(purgeSrc.indexOf('C.seat') >= 0, 'rpcPurgeRoom 连带清 poker_room_seats 座位行（不留幽灵座位）');
+ok(/Math\.min\(\s*600/.test(apiFnSrc), 'rpcCreateRoom 对 p_dur 夹取 0..600 分钟上限（防超大时长占房）');
+ok(apiFnSrc.indexOf('.skip(') >= 0, 'getAll 用 .skip() 分页取全量（单次 limit(1000) 超 1000 行会静默截断）');
 console.log('云函数          : pokerApi + cloudbase_auth 检查完毕');
 
 /* ---- 隐私清单（比对源：仓库夹具） ---- */

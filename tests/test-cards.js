@@ -682,6 +682,41 @@ Module.prototype.require = origRequire;
     '小游戏首页提供建房与加房入口');
   ok(homeJs.indexOf('无充值、无房卡买卖') >= 0, '小游戏首页展示合规提示');
 
+  /* ---------- 小游戏首页静态守卫（review P2 批） ---------- */
+  {
+    // P2-3 文案对齐：好友房补筹未实现（rebuy 仅 ai 桌开放），赛制选项不得再暗示可补码
+    ok(homeJs.indexOf('普通玩法（不涨盲）') >= 0, '首页赛制文案为「普通玩法（不涨盲）」');
+    ok(homeJs.indexOf('可补码') < 0, '首页赛制文案不再暗示好友房可补码（rebuy 仅 AI 桌开放）');
+
+    // P2-6 领卡回写：rpc 回传的 roomCards 是权威余额，不回写本地 profile 的话
+    // 首页房卡数要等下次登录才刷新——守卫「回写模式」必须存在（gained 判真 + room_cards 回写）
+    const settingsAt = homeJs.indexOf('async _settings()');
+    ok(settingsAt >= 0, 'home.js 可定位 _settings 方法体');
+    const settingsImpl = homeJs.slice(settingsAt);
+    ok(/res\.roomCards\s*!=\s*null/.test(settingsImpl) &&
+      /room_cards:\s*res\.roomCards/.test(settingsImpl),
+      '首页领卡分支在 res.roomCards != null 时回写 profile.room_cards');
+
+    // P2-5 AI 对战两步选择：先难度再人数，「人桌」人数档进了 _aiMode 且传 max
+    const aiAt = homeJs.indexOf('_aiMode()');
+    ok(aiAt >= 0, 'home.js 可定位 _aiMode 方法体');
+    const aiTill = homeJs.indexOf('_quickStart()', aiAt);
+    const aiImpl = homeJs.slice(aiAt, aiTill < 0 ? undefined : aiTill);
+    ok(/人桌/.test(aiImpl) && aiImpl.indexOf('max: sizes[si]') >= 0,
+      '_aiMode 含人数选择「N 人桌」并把所选人数传给牌桌（max: sizes[si]）');
+
+    // P2-6 战绩页领卡同样回写：不回写则本页「房卡 N」展示过期余额
+    const profileJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'scenes', 'profile.js'), 'utf8');
+    ok(/async _claim\(\)/.test(profileJs), 'profile.js 可定位 _claim 方法体');
+    const claimAt = profileJs.indexOf('async _claim()');
+    const claimImpl = profileJs.slice(claimAt);
+    ok(/res\.roomCards\s*!=\s*null/.test(claimImpl) &&
+      /room_cards:\s*res\.roomCards/.test(claimImpl),
+      '战绩页领卡分支在 res.roomCards != null 时回写 profile.room_cards');
+    ok(/res\.gained\s*>\s*0/.test(claimImpl),
+      '战绩页领卡 toast 按 gained 区分（已领过 toast 今日已领取，不误报 +0）');
+  }
+
   /* ---------- 战绩深化图表（方向 A）纯函数单测 ---------- */
   const chartStats = require(path.join(MP, 'utils', 'chart-stats'));
 
