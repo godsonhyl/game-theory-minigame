@@ -496,3 +496,52 @@ pill 与倒计时共用这个挂位（行动中的座位没有动作标签，同
 `npm test` 14 套件全绿：engine 372 / runtime 234 / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / **card-ui 37** / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → **44 文件 / 825.0 KB**（压缩后 280.7 KB）。
 
 `scripts/preview-table.js` 的录制器补了 `bezierCurveTo`（原来只支持 M/L/arc/arcTo/rect），9 张预览全部重生成。`CLAUDE.md` 约定 11 改写为「花色一律用 `suitShape()` 矢量画，不要改回字形；`tuck` 传数字」。
+
+---
+
+## 13. 昵称 / 房间管理 / 好友房 SNG（0.5.0）
+
+### 13.1 玩家名称默认读微信名
+
+微信 2022-10 之后 `wx.getUserInfo` / `getUserProfile` 一律返回匿名数据（灰头像 + 「微信用户」），且小游戏的 `input` 组件没有小程序那套 `<input type="nickname">`。所以做成「机会性读取」：能拿到真昵称就自动补，拿不到就引导手填——不弹强制授权，也不拖慢首屏。
+
+- `logic/utils/auth.js`：新增 `ANON_NICKS`（`微信用户 / WeChat用户 / wechat用户 / Wechat用户`）、`readWechatNickname()`（`typeof wx.getUserInfo !== 'function'` 直接返回 null；3s 超时兜底；`success` 里 trim + 非匿名 + 截 `NICK_MAX`；`fail`/异常都 resolve null，永不 reject）、`autoNickname(profile)`（只在 `isDefaultNickname` 时读，`saveNickname` 失败返回 null 不抛）。
+- `login()` 在 `ensureProfile()` 之后**不 await** 补昵称：`if (this.isDefaultNickname(profile.nickname)) this.autoNickname(profile).then(n => { if (n) profile.nickname = n; }).catch(() => {})`。授权弹窗不能卡住首屏。
+- 首页 `src/scenes/home.js`：昵称还是占位值时头像右侧画 `设昵称` 按钮（`x248 y74 w74 h22`、金框），抽出 `_editNickname()`（原 `_settings()` 里 idx===0 那段逻辑挪进来，默认昵称时 prompt 预填空串），`_settings()` 对应分支改调它。
+
+### 13.2 首页「进行中的房间」可解散 / 删除
+
+复用已有的 `auth.closeRoom(roomNo)`（active → 有对战置 `ended` 保留 7 天复盘；没开打置 `closed` 立即消失）和 `auth.purgeRoom(roomNo)`（真删，连复盘一起）。
+
+- 每行两颗小按钮：`进入/复盘`（`x756 y+3 w52 h20`，tag `room:enter:<roomNo>`）+ `解散/删除`（`x814 y+3 w62 h20`，`variant:'danger'`，tag `room:del:<roomNo>`）；行内状态文案起点 476，SNG 房间额外画一枚 `SNG` chip。
+- 新增 `_refreshRooms()`、`_removeRoom(room)`（按 `status === 'ended'` 决定 purge 还是 close，带 `router.confirm` 二次确认 + loading/toast + 刷新列表）、`_enterRoom(room)`（ended → `ReplayScene`，否则 `TableScene`）、`_roomParams(room, host)`。
+- 原来只走 actionSheet 的 `_myRooms()` 改成两级菜单：房间列表（最多 8）→ `['进入牌桌', '解散房间']` 或 `['看复盘', '删除房间（连同复盘）']`，覆盖首页只画 4 行时的管理需求。
+- 超过 4 个房间时，标题行右侧（`x468 y218`，`font.xs`，`C.dim`）写「共 N 个 · 列表只显示 4 个，点『我的房间』管理」。这句原本放在第 5 行位置会撞分隔线，已挪到标题行。
+
+### 13.3 好友房 SNG 赛制（建房可选 + 涨盲间隔）
+
+关键点：`mode` 必须继续是 `'friend'`——进房、云同步、空位、房主权威全挂在它上面。所以不动 `mode`，另加派生位：
+
+```js
+this.sngMode = (mode === 'sng') || (mode === 'friend' && !!params.sng);
+this.blindSec = this.sngMode ? Math.max(30, Number(params.blindSec) || SNG_BLIND_SEC) : 0;
+```
+
+`blindSec` 单位是秒：AI-SNG 缺省 180，好友房建房可选 60/120/180/300。
+
+- `src/scenes/table.js` 里 17 处 `this.mode === 'sng'` / `!==` 精确换成 `this.sngMode` / `!this.sngMode`（buyIn/sb/bb、`startGame` 复位、`_startHand` 淘汰检测、`_onHandEnd` finalize、`_sngRecordEliminations`、`_sngDetectEliminations`、`_sngCheckFinalize`、`_sngFillMissingPlaces`、`_onMatchEnd` 两处、`restart` 里的 sb/bb、站起闸门、涨盲 tick）。**保持不动**：`seatCount`（`mode === 'sng' ? 9 : 选的 max`）、所有 `(mode === 'ai' || mode === 'sng')` 的 AI/读人统计口径。
+- 涨盲 tick 只在房主权威端跑：`if (this.sngMode && !this.remoteMode && this.blindSec > 0 && Date.now() - this.sngBlindAt >= this.blindSec * 1000)`。好友端镜像不自行涨盲，等房主广播盲注级（`snapshot()` 本来就带 `sb/bb`），避免两边各涨一次错位。
+- `_enterFriend()` 加「赛制以房间行为准」：`room.game_mode === 'sng' && !this.sngMode` 时补 `sngMode/blindSec/buyIn 2000/sb 15/bb 30/buyTotal`——好友端即使没带参数也跟随房主选的赛制。
+- 站起菜单条件加 `!sngMode`（SNG 不允许中途站起，与 AI-SNG 口径一致）；补码本来就只限 `mode === 'ai'`。
+- 云端：`cloudfunctions/pokerApi/index.js` 的 `rpcCreateRoom` 新增 `p_mode`/`p_blind` 夹取（只认 `sng`，`blind` 钳 30..600、缺省 180，cash 恒 0），房间 doc 落 `game_mode`/`blind_up_sec`，返回同名字段。`auth.createRoom(mode, maxPlayers, durationMin, gameMode, blindUpSec)` 传参并回填（服务端回传优先）。
+- 建房交互改成三步：人数(2/4/6/8/9) → 赛制(`普通玩法（可补码 · 不涨盲）` / `SNG 淘汰赛（涨盲 · 打到冠军）`) → 普通走时长档(不限/30/60/90)、SNG 走涨盲档(`1/2/3/5 分钟`) → `[60,120,180,300]`。
+- 渲染 `src/ui/table-render.js`：好友房标题 `好友房 · 房号` +（SNG 时）`· SNG`；`tableSubtitle()` 等待室为「房间 X · SNG 淘汰赛/普通玩法 · 等待入座」，进行中在盲注后追加「房主端 `涨盲 m:ss` 倒计时 / 镜像端 `每 N′ 涨盲`」；结算标题改判 `scene.sngMode`；等待室房号行加「· SNG 淘汰赛（N 分钟涨盲）」；非好友等待室文案改「固定 2000 筹码 · N 分钟涨盲 · 最后存活夺冠」。
+- 新增 `migrations/005-friend-room-sng-mode.sql`：`poker_rooms` 加 `game_mode`（default `'cash'`）+ `blind_up_sec`（default 0）+ 三条 CHECK（枚举、0..600、cash 必须 0）；**先 `DROP FUNCTION IF EXISTS public.poker_create_room(integer, integer)`** 再建四参版（否则默认参数会让 rpc 变成 ambiguous function），并 `GRANT EXECUTE`。
+
+### 13.4 测试与基线（0.5.0）
+
+`tests/test-minigame-runtime.js` 新增第 19 节（微信昵称 5 条：非匿名才补 / 匿名不覆盖 / 手动昵称优先 / 超时兜底 / `设昵称` 入口与房间行 tag、几何）和第 20 节（建房 rpc 入参与服务端回填、`_roomParams` 映射、涨盲 60s 后 30/15 → 60/30 且引擎同源、`blindSec = 0` 不涨、`remoteMode` 不涨）。新增段里有 `await`，所以 `.then(() => {` 改成 `.then(async () => {`。断言 234 → **257**。
+
+`npm test` 14 套件全绿：engine 372 / **runtime 257** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / card-ui 37 / 语法 75 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → **44 文件 / 834.6 KB**（压缩后 283.9 KB，上限 4MB）。
+
+`scripts/preview-table.js` 新增第 10 张场景 `10-friend-sng`（6 人好友房、盲注 15/30、顶栏带 SNG、副标题带「涨盲 3:18」），10 张预览 2x 重生成。

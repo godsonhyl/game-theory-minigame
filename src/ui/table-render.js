@@ -142,7 +142,7 @@ function renderTable(g, input, scene) {
   g.restore();
 
   const title = scene.mode === 'friend'
-    ? '好友房 · ' + (scene.room || '')
+    ? '好友房 · ' + (scene.room || '') + (scene.sngMode ? ' · SNG' : '')
     : (scene.mode === 'sng' ? 'SNG 淘汰赛' : 'AI 对战 · ' + levelName(scene.level));
   W.topBar(g, hit, title, {
     // 手数/街面/盲注/剩余时长收进副标题，把桌面中央让给公共牌与底池
@@ -494,7 +494,7 @@ function renderSettlement(g, hit, scene) {
   g.fillRect(0, 46, theme.DESIGN_W, theme.DESIGN_H - 46);
   g.restore();
   W.panel(g, x, y, w, h);
-  const title = scene.mode === 'sng' ? 'SNG 结束 · 第 ' + (scene.sngPlacement || (s && s.placement) || 1) + ' 名' : '本桌结算';
+  const title = scene.sngMode ? 'SNG 结束 · 第 ' + (scene.sngPlacement || (s && s.placement) || 1) + ' 名' : '本桌结算';
   W.text(g, title, CX, y + 24, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
   if (s) {
     const rows = [
@@ -696,7 +696,8 @@ function renderWaiting(g, hit, scene) {
   W.text(g, '等待室', CX, y + 26, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
 
   if (scene.mode === 'friend') {
-    W.text(g, '房号：' + (scene.room || '未连接') + '  ·  ' + scene.seatCount + ' 人桌',
+    W.text(g, '房号：' + (scene.room || '未连接') + '  ·  ' + scene.seatCount + ' 人桌'
+      + (scene.sngMode ? '  ·  SNG 淘汰赛（' + Math.round((scene.blindSec || 180) / 60) + ' 分钟涨盲）' : ''),
       CX, y + 44, { size: theme.font.sm, color: C.muted, align: 'center' });
     W.button(g, hit, {
       x: x + 20, y: y + 68, w: 120, h: 28, label: '复制房号', fontSize: theme.font.xs,
@@ -724,7 +725,8 @@ function renderWaiting(g, hit, scene) {
       });
     }
   } else {
-    W.text(g, scene.mode === 'sng' ? '固定 2000 筹码 · 3 分钟涨盲 · 最后存活夺冠'
+    W.text(g, scene.sngMode
+      ? '固定 2000 筹码 · ' + Math.round((scene.blindSec || 180) / 60) + ' 分钟涨盲 · 最后存活夺冠'
       : `难度：${levelName(scene.level)} · 买入 1000 · 盲注 10/20`,
       CX, y + 54, { size: theme.font.sm, color: C.muted, align: 'center' });
   }
@@ -786,10 +788,13 @@ function livePotLayers(game) {
   return layers;
 }
 
-/** 顶部副标题：手数 / 街面 / 盲注 / 好友房剩余时长（原先挤在桌面中央） */
+/** 顶部副标题：手数 / 街面 / 盲注 / 涨盲倒计时（房主端）/ 好友房剩余时长 */
 function tableSubtitle(scene) {
   if (scene.phase === 'waiting') {
-    return scene.mode === 'friend' ? '房间 ' + (scene.room || '') + ' · 等待入座' : '等待开局';
+    if (scene.mode === 'friend') {
+      return '房间 ' + (scene.room || '') + ' · ' + (scene.sngMode ? 'SNG 淘汰赛' : '普通玩法') + ' · 等待入座';
+    }
+    return '等待开局';
   }
   const game = scene.game;
   if (!game) return '';
@@ -798,6 +803,16 @@ function tableSubtitle(scene) {
     P.STREET_CN[game.street] || '',
     '盲注 ' + game.sb + '/' + game.bb
   ];
+  // 涨盲提示：房主端（权威端）给倒计时，好友镜像端只报间隔——镜像端的
+  // sngBlindAt 是本地进房时刻，跟房主不同步，倒计时会越走越偏。
+  if (scene.sngMode && scene.blindSec > 0) {
+    if (scene.remoteMode) {
+      parts.push('每 ' + Math.round(scene.blindSec / 60) + '′ 涨盲');
+    } else {
+      const left = Math.max(0, Math.ceil((scene.sngBlindAt + scene.blindSec * 1000 - Date.now()) / 1000));
+      parts.push('涨盲 ' + Math.floor(left / 60) + ':' + (left % 60 < 10 ? '0' : '') + (left % 60));
+    }
+  }
   if (scene.roomEndAt) {
     parts.push('剩 ' + Math.max(0, Math.round((scene.roomEndAt - Date.now()) / 60000)) + '′');
   }

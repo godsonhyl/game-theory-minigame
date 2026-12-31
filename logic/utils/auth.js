@@ -44,6 +44,13 @@ const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_NICK = '玩家';
 const NICK_MAX = 16;
 
+/**
+ * 微信返回匿名数据时的占位昵称。
+ * 2022-10 之后 wx.getUserInfo / getUserProfile 一律返回「微信用户」+ 灰头像，
+ * 这几个值当「没拿到」处理，不写进档案，免得牌桌上全是「微信用户」。
+ */
+const ANON_NICKS = ['微信用户', 'WeChat用户', 'wechat用户', 'Wechat用户'];
+
 const auth = {
   /**
    * 微信静默登录
@@ -74,6 +81,13 @@ const auth = {
 
             // 登录成功后读取（或初始化）玩家档案
             const profile = await this.ensureProfile();
+            // 昵称还是建档占位值 → 后台补微信昵称。不 await：授权弹窗/接口失败
+            // 都不能拖住首屏，能拿到就更新档案，拿不到留给用户手填（首页有入口）。
+            if (this.isDefaultNickname(profile.nickname)) {
+              this.autoNickname(profile)
+                .then(n => { if (n) profile.nickname = n; })
+                .catch(() => {});
+            }
             resolve({ user: data.user, profile });
           } catch (err) {
             console.error('[auth] 登录处理异常', JSON.stringify({
@@ -161,6 +175,60 @@ const auth = {
   /** 昵称是否还是建档时的占位值（用于决定是否引导用户去设置） */
   isDefaultNickname(nick) {
     return !nick || String(nick).trim() === '' || String(nick).trim() === DEFAULT_NICK;
+  },
+
+  /**
+   * 尽力读一次微信昵称：拿到非匿名昵称就返回，否则 null。
+   *
+   * ⚠️ 微信自 2022-10 起对 getUserInfo / getUserProfile 返回匿名数据，所以这里
+   * 是「有就用、没有就算了」的机会性读取，失败/超时都不能阻断登录或建档。
+   * 小游戏没有 <input type="nickname">（那是小程序组件），真名拿不到时只能手填。
+   */
+  readWechatNickname() {
+    return new Promise(resolve => {
+      if (typeof wx === 'undefined' || typeof wx.getUserInfo !== 'function') {
+        resolve(null);
+        return;
+      }
+      let done = false;
+      const finish = n => {
+        if (done) return;
+        done = true;
+        resolve(n || null);
+      };
+      // 授权弹窗被用户晾着也不能卡住：3s 直接放弃
+      try { setTimeout(() => finish(null), 3000); } catch (e) { /* 无 timer 环境 */ }
+      try {
+        wx.getUserInfo({
+          withCredentials: false,
+          lang: 'zh_CN',
+          success: res => {
+            const raw = res && res.userInfo ? String(res.userInfo.nickName || '').trim() : '';
+            finish(raw && ANON_NICKS.indexOf(raw) < 0 ? raw.slice(0, NICK_MAX) : null);
+          },
+          fail: () => finish(null)
+        });
+      } catch (e) {
+        finish(null);
+      }
+    });
+  },
+
+  /**
+   * 昵称还是占位值时用微信昵称补上，静默生效（失败返回 null，不影响登录）。
+   * @returns {Promise<string|null>} 最终生效的昵称
+   */
+  async autoNickname(profile) {
+    const cur = profile && profile.nickname;
+    if (!this.isDefaultNickname(cur)) return cur || null;
+    const n = await this.readWechatNickname();
+    if (!n) return null;
+    try {
+      const row = await this.saveNickname(n);
+      return (row && row.nickname) || n;
+    } catch (e) {
+      return null;
+    }
   },
 
   /**
@@ -309,6 +377,8 @@ const auth = {
    * @param {string} mode 'friend'
    * @param {number} maxPlayers 限定人数 2~9（服务端钳 2..9，默认 6）
    * @param {number} durationMin 游戏时长（分钟），0 = 不限时
+   * @param {string} gameMode 'cash'（普通玩法）/ 'sng'（SNG 淘汰赛）
+   * @param {number} blindUpSec SNG 涨盲间隔（秒），0 = 不涨（普通玩法恒为 0）
    *
    * 账务信任边界收口（migrations/003）：改走 rpc `poker_create_room`——
    * 余额校验 + 生成房间号 + insert poker_rooms + 扣 1 张卡 + 记流水在
@@ -323,11 +393,14 @@ const auth = {
    *     与历史兼容，不删除。
    * 服务端夹取：max_players 钳 2..9、duration_min 取 max(0, p_dur)，越界
    * 参数按默认值收口，分享链接等外部输入不可信，服务端值就是权威。
+   * 赛制（005）：game_mode 只认 cash/sng，blind_up_sec 钳 0..600（sng 缺省 180）。
    */
-  async createRoom(mode = 'friend', maxPlayers = 6, durationMin = 0) {
+  async createRoom(mode = 'friend', maxPlayers = 6, durationMin = 0, gameMode = 'cash', blindUpSec = 0) {
     const { data, error } = await cloud.database.rpc('poker_create_room', {
       p_max: maxPlayers,
-      p_dur: durationMin || 0
+      p_dur: durationMin || 0,
+      p_mode: gameMode === 'sng' ? 'sng' : 'cash',
+      p_blind: blindUpSec || 0
     });
     // rpc 内的业务失败（未登录/档案不存在/房卡不足/房号重试耗尽）都返回
     // {ok:false, reason}——统一转 throw，让调用方外层 catch 弹统一失败弹窗
@@ -337,12 +410,14 @@ const auth = {
     }
     // 兼容原调用方的返回形状：index.js 读 room_no / max_players / duration_min，
     // roomCards 一并带回（rpc 已扣卡，余额比 globalData 更新，调用方可顺手刷新）。
-    // 服务端回传值优先（桌型钳取后的权威值），缺失才回退客户端入参。
+    // 服务端回传值优先（桌型/赛制钳取后的权威值），缺失才回退客户端入参。
     return {
       room_no: data.room_no || data.roomNo,
       mode,
       max_players: data.max_players != null ? data.max_players : maxPlayers,
       duration_min: data.duration_min != null ? data.duration_min : (durationMin || 0),
+      game_mode: data.game_mode === 'sng' ? 'sng' : 'cash',
+      blind_up_sec: data.blind_up_sec != null ? data.blind_up_sec : (blindUpSec || 0),
       roomCards: data.roomCards
     };
   },

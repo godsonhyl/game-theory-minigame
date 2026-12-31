@@ -37,6 +37,12 @@ class TableScene extends Scene {
     super.onEnter(params);
     this.mode = params.mode || 'ai';
     this.level = params.level || 'advanced';
+    // 好友房也能开 SNG 赛制（建房时选）：AI-SNG 与好友房-SNG 共用涨盲、淘汰名次、
+    // 终局结算这套规则，所以统一落到 sngMode，而不是再散一堆 mode 判断。
+    // mode 仍是 'friend'（进房/云同步/空位/房主权威都靠它），sngMode 只表示「赛制」。
+    this.sngMode = this.mode === 'sng' || (this.mode === 'friend' && !!params.sng);
+    // 涨盲间隔（秒）：AI-SNG 固定 3 分钟；好友房建房时可选 1/2/3/5 分钟
+    this.blindSec = this.sngMode ? Math.max(30, Number(params.blindSec) || SNG_BLIND_SEC) : 0;
     this.seatCount = this.mode === 'sng' ? 9 : Math.max(2, Math.min(9, params.max || 6));
     this.room = params.room || '';
     this.host = !!params.host;
@@ -44,9 +50,9 @@ class TableScene extends Scene {
     this.roomMinutes = Number(params.duration) || 0;
     this.roomEndAt = this.roomMinutes ? Date.now() + this.roomMinutes * 60000 : 0;
     this.quick = !!params.quick;
-    this.buyIn = this.mode === 'sng' ? 2000 : 1000;
-    this.sb = this.mode === 'sng' ? 15 : 10;
-    this.bb = this.mode === 'sng' ? 30 : 20;
+    this.buyIn = this.sngMode ? 2000 : 1000;
+    this.sb = this.sngMode ? 15 : 10;
+    this.bb = this.sngMode ? 30 : 20;
     this.fourColor = settings.get().fourColor !== false;
     this.animation = settings.get().animation !== false;
     this.remoteMode = false;
@@ -278,6 +284,16 @@ class TableScene extends Scene {
       this.seatCount = room.max_players || this.seatCount;
       // 空房默认：进好友房不预填机器人，等房主在等待室自己加（或真人入座）
       this.bots = 0;
+      // 赛制以**房间行**为准：好友端即使没带 sng/blindSec 入参（分享链接、旧入口、
+      // 「我的房间」列表），也能按房主建房时选的赛制跟随，不至于一个房两种规则。
+      if (room.game_mode === 'sng' && !this.sngMode) {
+        this.sngMode = true;
+        this.blindSec = Math.max(30, Number(room.blind_up_sec) || SNG_BLIND_SEC);
+        this.buyIn = 2000;
+        this.sb = 15;
+        this.bb = 30;
+        this.buyTotal = this.buyIn;
+      }
       // 房主权威 = poker_rooms.owner_id；建房/「我的房间」入口会带 host=true，
       // 若运行时能取到当前 uid 则以 owner_id 精确比对为准。
       let uid = '';
@@ -633,7 +649,7 @@ class TableScene extends Scene {
     if (!this.game) this.game = this._buildGame();
     // SNG 赛制状态每局重置：sngNextPlace 从人数末位起倒推（首个淘汰 = 末位名次），
     // sngPlaces 清空（不重置则 _sngDetectEliminations 判 undefined 永远不触发新一局淘汰）。
-    if (this.mode === 'sng') {
+    if (this.sngMode) {
       this.sngPlaces = {};
       this.sngNextPlace = this.game.players.length;
       this.sngPlacement = 0;
@@ -702,7 +718,7 @@ class TableScene extends Scene {
       // SNG 终局：人数不足时 game.over，仍需先记淘汰名次再收尾（否则结算单里
       // 未记录者全部落到 place 兜底 1，冠军/名次表错乱）。_sngDetectEliminations
       // 末尾的 _sngCheckFinalize 会经 _sngEnding 调 _onMatchEnd，幂等防重入。
-      if (this.mode === 'sng') {
+      if (this.sngMode) {
         this._sngDetectEliminations();
         if (this.phase !== 'result') {
           // 理论上不可达（startHand 失败只可能因可行动人数 <=1，此时上面已终局）；
@@ -720,7 +736,7 @@ class TableScene extends Scene {
     // 检测「筹码归零且未记名次」者记淘汰名次；终局（存活 <=1）则由
     // _sngCheckFinalize 收尾。startGame 前不调（各座位尚是初始筹码，无人淘汰，
     // 也不会把刚开局的 9 人全部误判成终局）。
-    if (this.mode === 'sng') {
+    if (this.sngMode) {
       this._sngDetectEliminations();
       if (this.phase === 'result') return;   // 终局已被 _sngCheckFinalize 收尾
     }
@@ -1128,7 +1144,7 @@ class TableScene extends Scene {
       } catch (e) { /* 静默降级 */ }
     }
 
-    if (this.mode === 'sng') this._sngCheckFinalize();
+    if (this.sngMode) this._sngCheckFinalize();
     // SNG 终局：_sngCheckFinalize 已置 phase='result'（经 _onMatchEnd），不存进度、
     // 不挂 nextTimer 自动开新局——结算面板显示到玩家手动「再来一局」为止。
     if (this.phase === 'result') return;
@@ -1168,7 +1184,7 @@ class TableScene extends Scene {
    * → 结算单兜底成第 1 名、唯一幸存者反被按 sngNextPlace 分到倒数名次（名次倒置）。
    */
   _sngRecordEliminations() {
-    if (this.mode !== 'sng' || !this.game) return 0;
+    if (!this.sngMode || !this.game) return 0;
     let recorded = 0;
     this.game.players.forEach(p => {
       if (p.seat === undefined) return;
@@ -1190,7 +1206,7 @@ class TableScene extends Scene {
    * 仅在 mode==='sng' 且本机权威端（非 remoteMode）调用；startGame 前不调。
    */
   _sngDetectEliminations() {
-    if (this.mode !== 'sng' || !this.game || this.remoteMode) return;
+    if (!this.sngMode || !this.game || this.remoteMode) return;
     this._sngRecordEliminations();
     this._sngCheckFinalize();
   }
@@ -1205,7 +1221,7 @@ class TableScene extends Scene {
    * 任何重复调用都不再重播 champion、不重复入档 sng_win 高光。
    */
   _sngCheckFinalize() {
-    if (this.mode !== 'sng' || !this.game || this.remoteMode) return;
+    if (!this.sngMode || !this.game || this.remoteMode) return;
     if (this._sngEnding) return;   // 已进入终局收尾，幂等
     // 先补记终局手输光者：不先记的话唯一幸存者会被分到倒数名次（见 _sngRecordEliminations）。
     this._sngRecordEliminations();
@@ -1243,7 +1259,7 @@ class TableScene extends Scene {
    * 所有座位已在 _sngCheckFinalize 记完，本函数为空操作。保证结算单名次不重复。
    */
   _sngFillMissingPlaces() {
-    if (this.mode !== 'sng' || !this.game) return;
+    if (!this.sngMode || !this.game) return;
     const unplaced = this.game.players
       .filter(p => p.seat !== undefined && this.sngPlaces[p.seat] === undefined)
       .sort((a, b) => b.stack - a.stack);
@@ -1267,7 +1283,7 @@ class TableScene extends Scene {
     // SNG：先兜底补齐未记名次座位（极端路径：startHand 失败 / 站起致开局人数不足），
     // 并把我的名次从 sngPlaces 回填 sngPlacement，再生成 summary——否则摘要里的
     // placement 会取到兜底 1，与结算单/存档口径不一致。
-    if (this.mode === 'sng' && this.game) {
+    if (this.sngMode && this.game) {
       this._sngFillMissingPlaces();
       if (this.sngPlaces[0] != null) this.sngPlacement = this.sngPlaces[0];
     }
@@ -1275,7 +1291,7 @@ class TableScene extends Scene {
     this.summary = this._buildSummary();
     // SNG 结算单落本地存档（幂等：_sngSaved 标记，restart 复位）。
     // 记录结构与 profile.js（战绩页「最近 SNG」）兼容，含 legacy 字段供复盘页回看。
-    if (this.mode === 'sng' && !this._sngSaved && this.game) {
+    if (this.sngMode && !this._sngSaved && this.game) {
       const g = this.game;
       const myPlace = this.sngPlacement;
       const meP = g.seatOf(0);
@@ -1366,8 +1382,8 @@ class TableScene extends Scene {
     this._sngSaved = false;
     this.sngBlindLevel = 0;
     this.sngBlindAt = Date.now();
-    this.sb = this.mode === 'sng' ? 15 : 10;
-    this.bb = this.mode === 'sng' ? 30 : 20;
+    this.sb = this.sngMode ? 15 : 10;
+    this.bb = this.sngMode ? 30 : 20;
     this.summary = null;
     this.buyTotal = this.buyIn;
     this.sittingOut = false;
@@ -1518,7 +1534,7 @@ class TableScene extends Scene {
     // 站起/坐下仅 AI 桌与好友房房主开放：SNG 是固定 2000 筹码的淘汰赛，站起会让
     // 下一手 startHand 因可行动人数不足而 game.over，被误判成终局（且观战者筹码
     // 未清零却拿名次）。好友端同样不开放（权威端不知情）。
-    if (this.mode === 'ai' || (this.mode === 'friend' && this.host)) {
+    if (!this.sngMode && (this.mode === 'ai' || (this.mode === 'friend' && this.host))) {
       labels.push(this.sittingOut ? '坐下继续打' : '站起观战');
       picks.push(() => this.toggleSitOut());
     }
@@ -1541,7 +1557,7 @@ class TableScene extends Scene {
    * 不会把行动权交给 legalActions 返回 null 的人）。
    */
   toggleSitOut() {
-    if (this.mode === 'sng') return;   // SNG 淘汰赛不可站起（口径同步 openSettings）
+    if (this.sngMode) return;   // SNG 淘汰赛不可站起（口径同步 openSettings）
     if (!this.game || this.remoteMode) return;
     const me = this.game.seatOf(0);
     if (!me) return;
@@ -1744,10 +1760,12 @@ class TableScene extends Scene {
       }
     }
 
-    // SNG 涨盲：每 SNG_BLIND_SEC 大盲翻倍（封顶 500），小盲跟随大盲的一半。
+    // SNG 涨盲：每 blindSec 秒大盲翻倍（封顶 500），小盲跟随大盲的一半。
     // 旧实现把 cap 直接赋给 bb（30 → 480，SB/BB 变成 1:16），小盲只翻倍追不上，
     // 越到后期 SB 越接近 BB，2026-12-30 修正为等比递进。
-    if (this.mode === 'sng' && Date.now() - this.sngBlindAt >= SNG_BLIND_SEC * 1000) {
+    // 好友房 SNG 由房主端跑这段（房主权威），盲注随快照广播给好友端。
+    if (this.sngMode && !this.remoteMode && this.blindSec > 0 &&
+        Date.now() - this.sngBlindAt >= this.blindSec * 1000) {
       this.sngBlindAt = Date.now();
       this.sngBlindLevel++;
       this.bb = Math.min(500, this.bb * 2);

@@ -921,7 +921,7 @@ const keepTimer = pollT.aiTimer;
 const realRoomSync = require('../logic/utils/room-sync');
 const savedPoll = realRoomSync.poll;
 realRoomSync.poll = async () => [{ owner_id: 'u0', seat: 0, name: '房主', is_host: true, heartbeat_at: new Date().toISOString(), state: null, action: null, ready_hand: 0 }];
-pollT._pollFriend().then(() => {
+pollT._pollFriend().then(async () => {
   ok(pollT.aiTimer === keepTimer, '_pollFriend 房主末尾不重置正在等待的 aiTimer');
   if (pollT.aiTimer) { clearTimeout(pollT.aiTimer); pollT.aiTimer = null; }
   realRoomSync.poll = savedPoll;
@@ -943,6 +943,124 @@ pollT._pollFriend().then(() => {
   ok(input.hits.some(h => h.tag === 'btn:再来一局') && input.hits.some(h => h.tag === 'btn:分享战绩'),
     '结算面板渲染三按钮（再来一局 / 分享战绩 / 返回首页）');
   ok(input.hits.some(h => h.tag === 'btn:返回首页'), '结算面板含返回首页');
+
+  /* ---------- 19) 昵称默认读微信名 + 首页房间「解散/删除」 ---------- */
+  const nicknameAuth = require('../logic/utils/auth').auth;
+  const savedGetUserInfo = global.wx.getUserInfo;
+
+  global.wx.getUserInfo = o => o.success({ userInfo: { nickName: '狗孙' } });
+  ok(await nicknameAuth.readWechatNickname() === '狗孙', '能读到微信昵称就读回来');
+
+  // 2022-10 后 getUserInfo 默认返回匿名数据，必须当「没拿到」
+  global.wx.getUserInfo = o => o.success({ userInfo: { nickName: '微信用户' } });
+  ok(await nicknameAuth.readWechatNickname() === null, '匿名昵称「微信用户」不当真名');
+
+  global.wx.getUserInfo = o => o.fail({ errMsg: 'getUserInfo:fail auth deny' });
+  ok(await nicknameAuth.readWechatNickname() === null, '用户拒绝授权时返回 null 且不抛错');
+
+  delete global.wx.getUserInfo;
+  ok(await nicknameAuth.readWechatNickname() === null, '没有 getUserInfo 的平台返回 null');
+
+  // 占位昵称才自动补；已设过的不覆盖（stub 掉落库那一步）
+  const savedUpdateProfile = nicknameAuth.updateProfile;
+  nicknameAuth.updateProfile = async patch => ({ id: 1, nickname: patch.nickname });
+  global.wx.getUserInfo = o => o.success({ userInfo: { nickName: '阿狗' } });
+  ok(await nicknameAuth.autoNickname({ nickname: '玩家' }) === '阿狗', '昵称是占位值时自动用微信昵称补上');
+  ok(await nicknameAuth.autoNickname({ nickname: '老李' }) === '老李', '已设过的昵称不被微信昵称覆盖');
+  nicknameAuth.updateProfile = savedUpdateProfile;
+  global.wx.getUserInfo = savedGetUserInfo;
+
+  // 首页：昵称仍是占位值 → 出「设昵称」入口
+  const gd = global.getApp().globalData;
+  gd.ready = true;
+  gd.user = { id: 'u-test' };
+  gd.profile = { nickname: '玩家', room_cards: 12 };
+  const homePr = mgr.reLaunch(HomeScene);
+  homePr.myRooms = [
+    { room_no: '547404', max_players: 8, status: 'active', duration_min: 0 },
+    { room_no: '660011', max_players: 6, status: 'ended', duration_min: 30 }
+  ];
+  mgr.step(0.016);
+  ok(input.hits.some(h => h.tag === 'btn:设昵称'), '昵称是占位值时首页出现「设昵称」入口');
+  ok(input.hits.some(h => h.tag === 'room:del:547404') && input.hits.some(h => h.tag === 'room:enter:547404'),
+    '进行中房间行给「进入 + 解散」两颗按钮');
+  ok(input.hits.some(h => h.tag === 'room:del:660011') && input.hits.some(h => h.tag === 'room:enter:660011'),
+    '复盘期房间行给「复盘 + 删除」两颗按钮');
+  const delHit = input.hits.filter(h => h.tag === 'room:del:547404')[0];
+  ok(!!delHit && delHit.x + delHit.w <= 884 && delHit.y + delHit.h <= 238 + 26,
+    '解散按钮落在房间行内、不出面板右沿（' + (delHit ? delHit.x + ',' + delHit.y : '无') + '）');
+
+  // 解散走 closeRoom、删除走 purgeRoom，操作后列表刷新
+  const closedRooms = [], purgedRooms = [];
+  const savedCloseRoom = nicknameAuth.closeRoom;
+  const savedPurgeRoom = nicknameAuth.purgeRoom;
+  const savedListRooms = nicknameAuth.listMyRooms;
+  nicknameAuth.closeRoom = async no => { closedRooms.push(no); return { ok: true }; };
+  nicknameAuth.purgeRoom = async no => { purgedRooms.push(no); return { ok: true }; };
+  nicknameAuth.listMyRooms = async () => [];
+  await homePr._removeRoom({ room_no: '547404', status: 'active', max_players: 8 });
+  await homePr._removeRoom({ room_no: '660011', status: 'ended', max_players: 6 });
+  ok(closedRooms[0] === '547404', '进行中房间点解散走 closeRoom');
+  ok(purgedRooms[0] === '660011', '复盘期房间点删除走 purgeRoom');
+  ok(homePr.myRooms.length === 0, '删除/解散后首页列表刷新');
+  nicknameAuth.closeRoom = savedCloseRoom;
+  nicknameAuth.purgeRoom = savedPurgeRoom;
+  nicknameAuth.listMyRooms = savedListRooms;
+
+  /* ---------- 20) 好友房 SNG 赛制（建房可选 + 涨盲间隔） ---------- */
+  // 20.1 建房 rpc 带上赛制参数（cloud.database.rpc 打桩，断言真正发给云函数的东西）
+  const cloudDb = require('../logic/utils/cloud').cloud.database;
+  const savedRpc = cloudDb.rpc;
+  let rpcCall = null;
+  cloudDb.rpc = async (name, params) => {
+    rpcCall = { name, params };
+    return {
+      data: {
+        ok: true, room_no: '111222', roomCards: 11,
+        max_players: 8, duration_min: 0, game_mode: 'sng', blind_up_sec: 120
+      }
+    };
+  };
+  const sngRoom = await nicknameAuth.createRoom('friend', 8, 0, 'sng', 120);
+  ok(rpcCall.name === 'poker_create_room' && rpcCall.params.p_mode === 'sng' && rpcCall.params.p_blind === 120,
+    '建房 rpc 带 p_mode=sng / p_blind=120');
+  ok(sngRoom.game_mode === 'sng' && sngRoom.blind_up_sec === 120, '建房返回值回填赛制字段');
+  const cashRoom = await nicknameAuth.createRoom('friend', 6, 30, 'cash', 0);
+  ok(rpcCall.params.p_mode === 'cash' && rpcCall.params.p_blind === 0, '普通玩法建房 p_mode=cash / p_blind=0');
+  ok(cashRoom.game_mode === 'sng' && cashRoom.blind_up_sec === 120,
+    '服务端回传优先（以房间为准，客户端入参不覆盖）');
+  cloudDb.rpc = savedRpc;
+
+  // 20.2 房间 → 牌桌入参（赛制跟随房间行，旧房间回落普通玩法）
+  const hp2 = mgr.reLaunch(HomeScene);
+  const sngParams = hp2._roomParams({ room_no: '1', max_players: 8, game_mode: 'sng', blind_up_sec: 120 }, true);
+  ok(sngParams.sng === true && sngParams.blindSec === 120 && sngParams.host === true,
+    'SNG 房间入参带 sng/blindSec');
+  const cashParams = hp2._roomParams({ room_no: '2', max_players: 6 }, false);
+  ok(cashParams.sng === false && cashParams.host === false, '无赛制字段的旧房间按普通玩法');
+
+  // 20.3 涨盲：按 blindSec 翻倍（BB 翻倍、SB 取一半），普通玩法/镜像端不涨
+  const sngT = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+  sngT.sngMode = true;
+  sngT.blindSec = 60;
+  sngT.sb = 15; sngT.bb = 30;
+  sngT.game.sb = 15; sngT.game.bb = 30;
+  sngT.sngBlindAt = Date.now() - 61000;
+  sngT.update(0.016);
+  ok(sngT.bb === 60 && sngT.sb === 30 && sngT.game.bb === 60,
+    'SNG 到点涨盲：30/15 → 60/30（引擎同源）');
+  const bbAfter = sngT.bb;
+  sngT.blindSec = 0;                     // 普通玩法：即使 sngMode 为 false 也不涨
+  sngT.sngBlindAt = Date.now() - 61000;
+  sngT.update(0.016);
+  ok(sngT.bb === bbAfter, 'blindSec=0 不涨盲（普通玩法口径）');
+  sngT.blindSec = 60;
+  sngT.remoteMode = true;                // 好友端镜像：涨盲只由房主权威端跑
+  sngT.sngBlindAt = Date.now() - 61000;
+  sngT.update(0.016);
+  ok(sngT.bb === bbAfter, '好友端镜像不自行涨盲（等房主广播盲注级）');
+  sngT.remoteMode = false;
+  ok(SEAT.oppCardW > 0 && typeof sngT.sngMode === 'boolean', '牌桌 SNG 状态位可用');
 
   report();
 }).catch(e => {

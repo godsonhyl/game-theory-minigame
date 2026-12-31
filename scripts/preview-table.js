@@ -482,6 +482,29 @@ function main() {
   const s9 = makeScene(g9, { mode: 'friend', room: '547404', phase: 'waiting', host: true, waitSeats });
   render('09-waiting-empty-room', s9.scene, outDir);
 
+  // 10) 好友房 SNG 淘汰赛（赛制随房间行：顶栏带 SNG、副标题带涨盲倒计时）
+  const g10 = (() => {
+    const names = ['我', '苏晴', '陈默', '赵岩', '周叙', '林小满'];
+    const players = names.map((nm, i) => ({
+      id: i, name: nm, seat: i, stack: 2000, isHuman: i === 0, style: 'balanced'
+    }));
+    const g = P.createGame({ players, sb: 15, bb: 30, dealerSeat: 0, seed: 20261261 });
+    g.startHand();
+    return g;
+  })();
+  for (let i = 0; i < 3 && g10.actionSeat >= 0; i++) {
+    const s = g10.actionSeat;
+    const lg = g10.legalActions(s);
+    g10.act(s, lg.canCheck ? 'check' : 'call');
+  }
+  prepareHero(g10, 'Qs', 'Qh');
+  const s10 = makeScene(g10, {
+    mode: 'friend', room: '541203', host: true, blindSec: 120,
+    sngMode: true, sngBlindAt: Date.now() + 78 * 1000
+  });
+  ageActions(g10);
+  render('10-friend-sng', s10.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 

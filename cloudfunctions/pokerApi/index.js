@@ -192,6 +192,13 @@ async function rpcCreateRoom(uid, p) {
   if (cards < 1) return { ok: false, reason: '房卡不足', roomCards: cards };
   const maxPlayers = Math.min(9, Math.max(2, Number(p.p_max) || 6));
   const durationMin = Math.max(0, Number(p.p_dur) || 0);
+  // 赛制（005）：好友房可以是普通玩法（cash）或 SNG 淘汰赛（sng）。
+  // 客户端参数一律夹取：game_mode 只认两个值，blind_up_sec 钳 30..600 秒，
+  // 非 sng 的房间恒为 0（普通玩法不涨盲）。
+  const gameMode = String(p.p_mode || '') === 'sng' ? 'sng' : 'cash';
+  const blindUpSec = gameMode === 'sng'
+    ? Math.min(600, Math.max(30, Number(p.p_blind) || 180))
+    : 0;
   let roomNo = '';
   let created = null;
   for (let i = 0; i < 5 && !created; i++) {
@@ -200,6 +207,7 @@ async function rpcCreateRoom(uid, p) {
     const doc = {
       owner_id: uid, room_no: roomNo, mode: 'friend',
       max_players: maxPlayers, duration_min: durationMin,
+      game_mode: gameMode, blind_up_sec: blindUpSec,
       status: 'active', created_at: nowIso(), expires_at: null, last_hand_at: null
     };
     const add = await db.collection(C.room).add({ data: doc });
@@ -212,7 +220,11 @@ async function rpcCreateRoom(uid, p) {
   await db.collection(C.ledger).add({
     data: { owner_id: uid, delta: -1, reason: 'consume_room', token: roomNo, balance_after: next, created_at: nowIso() }
   });
-  return { ok: true, room_no: roomNo, roomCards: next, max_players: maxPlayers, duration_min: durationMin };
+  return {
+    ok: true, room_no: roomNo, roomCards: next,
+    max_players: maxPlayers, duration_min: durationMin,
+    game_mode: gameMode, blind_up_sec: blindUpSec
+  };
 }
 
 async function rpcCloseRoom(uid, p) {
