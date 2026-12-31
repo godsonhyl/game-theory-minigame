@@ -14,6 +14,7 @@ const P = require('../../logic/core/poker-core.js');
 const { auth } = require('../../logic/utils/auth');
 const { settings } = require('../../logic/utils/settings');
 const sfx = require('../../logic/utils/sfx');
+const actionSfx = require('../../logic/utils/action-sfx');
 const replayStore = require('../../logic/utils/replay-store');
 const botProfiles = require('../../logic/utils/bot-profiles');
 const aiSchedule = require('../../logic/utils/ai-schedule');
@@ -136,6 +137,20 @@ class TableScene extends Scene {
     this._highlightHandNo = 0;
     // 快捷聊天气泡：{ seat, text, till }
     this.bubbles = [];
+    // 音效触发的边沿状态（详见 _tickSfx 系列）：
+    //   _turnSfxOn      当前是否「已在我回合」——只在从别人→我这一下播 turn
+    //   _sfxBoardHand/_sfxBoardLen  公共牌揭示音效的上一手/上一牌数基线
+    //   _sfxTickKey/_sfxWarned      行动倒计时 5s/3s 提示音的去重（按回合重置）
+    //   _clockWarned/_clockWarnedFor 限时局最后 60s 提示音（按 roomEndAt 只响一次）
+    //   _chatSfxAt      收到对手气泡的限流时间戳
+    this._turnSfxOn = false;
+    this._sfxBoardHand = 0;
+    this._sfxBoardLen = 0;
+    this._sfxTickKey = '';
+    this._sfxWarned = {};
+    this._clockWarned = false;
+    this._clockWarnedFor = 0;
+    this._chatSfxAt = 0;
     // 好友端镜像远端行动截止时间戳（房主广播 turnDeadline）；0 = 无倒计时
     this.remoteDeadline = 0;
     // SNG 涨盲封顶标记：bb 到达 sngBlindCap() 后置 true，之后不再涨盲、只 toast 一次。
@@ -994,6 +1009,13 @@ class TableScene extends Scene {
     this.turnStart = Date.now();
     this.tickLeft = TICK_MAX;
     sfx.play('deal');
+    // 开局已响 deal 发牌声：若首行动就是我，不再叠 turn 提示音（避免两声挨在一起）；
+    // 等行动转一圈回到我时再播 turn。同时把公共牌/倒计时音效基线对齐新手。
+    this._turnSfxOn = this.game.actionSeat === 0 && !!this._legal();
+    this._sfxBoardHand = this.game.handNo;
+    this._sfxBoardLen = (this.game.board && this.game.board.length) || 0;
+    this._sfxTickKey = '';
+    this._sfxWarned = {};
     this._scheduleIfNeeded();
   }
 
@@ -1032,18 +1054,24 @@ class TableScene extends Scene {
   }
 
   /** 执行动作（本地权威端） */
-  _act(seat, action, amount) {
+  _act(seat, action, amount, opts) {
     if (!this.game || this.game.result) return false;
     // 读数统计要在 act() 之前取街面：引擎在最后一个动作后会把 street 推进到下一街
     if (this.stats) opponentStats.noteAction(this.stats, seat, this.game.street, action);
+    // 音效分类同样要在 act() 前取街面/当前注（引擎会把 RAISE 统一归为 'raise'，
+    // 这里据此区分 开池 / 下注 / 再加注）。
+    const sfxCtx = { street: this.game.street, currentBet: this.game.currentBet, bb: this.game.bb };
     const res = this.game.act(seat, action, amount);
     if (!res.ok) {
       if (seat === 0) this.router.toast(res.error || '动作不合法');
       return false;
     }
     this.lastAction[seat] = P.ACTION_CN[action] || action;
-    sfx.play(action === 'fold' ? 'fold' : action === 'allin' ? 'allin'
-      : action === 'raise' ? 'raise' : action === 'check' ? 'check' : 'bet');
+    // 短码跟注会被引擎标全下：按实际结果播 allin，而不是柔和的 call
+    const actor = this.game.seatOf ? this.game.seatOf(seat) : null;
+    const actForSfx = (action === 'call' && actor && actor.allIn) ? 'allin' : action;
+    const sfxName = actionSfx.actionSound(actForSfx, sfxCtx);
+    if (sfxName && !(opts && opts.silent)) sfx.play(sfxName);
 
     if (this.game.result) {
       this._onHandEnd();
@@ -2036,6 +2064,14 @@ class TableScene extends Scene {
     if (!this.bubbles) this.bubbles = [];
     this.bubbles = this.bubbles.filter(b => b.seat !== seat);
     this.bubbles.push({ seat, text, till: Date.now() + 4000 });
+    // 收到对手/AI 气泡播轻短「啵」；自己发的不响，且 400ms 限流防连发叠音
+    if (seat !== 0) {
+      const now = Date.now();
+      if (!this._chatSfxAt || now - this._chatSfxAt > 400) {
+        this._chatSfxAt = now;
+        sfx.play('chat');
+      }
+    }
   }
 
   /**
@@ -2109,6 +2145,63 @@ class TableScene extends Scene {
     return false;
   }
 
+  /** 公共牌揭示音效：按牌数增长播翻牌/转牌/河牌（全下跑马一次亮完只响一声） */
+  _tickBoardSfx() {
+    const g = this.game;
+    if (!g) return;
+    if (this._sfxBoardHand !== g.handNo) {
+      this._sfxBoardHand = g.handNo;
+      this._sfxBoardLen = 0;
+    }
+    const len = Array.isArray(g.board) ? g.board.length : 0;
+    const name = actionSfx.boardSound(this._sfxBoardLen || 0, len);
+    if (name) sfx.play(name);
+    if (len !== this._sfxBoardLen) this._sfxBoardLen = len;
+  }
+
+  /** 限时局最后 60 秒提示音：同一 roomEndAt 只响一次，换房/重新计时后复位 */
+  _tickClockSfx() {
+    if (!this.roomEndAt) return;
+    if (this._clockWarnedFor !== this.roomEndAt) {
+      this._clockWarnedFor = this.roomEndAt;
+      this._clockWarned = false;
+    }
+    if (this._clockWarned || this.phase !== 'playing') return;
+    const rem = this.roomEndAt - Date.now();
+    if (rem > 0 && rem <= 60000) {
+      this._clockWarned = true;
+      sfx.play('clock');
+    }
+  }
+
+  /** 「轮到我行动」提示音：仅在行动权从别人转到我这一下响一次 */
+  _tickTurnSfx() {
+    const g = this.game;
+    const mine = !!(g && !g.result && g.actionSeat === 0 && this.phase === 'playing' && this._legal());
+    if (mine && !this._turnSfxOn) sfx.play('turn');
+    this._turnSfxOn = mine;
+  }
+
+  /** 行动倒计时 5s/3s 嘀嗒提示：同一回合每个阈值只响一次 */
+  _tickCountdownSfx() {
+    const g = this.game;
+    if (!g || g.result || g.actionSeat !== 0) return;
+    const key = g.handNo + ':' + g.street + ':' + (g.currentBet || 0);
+    if (this._sfxTickKey !== key) {
+      this._sfxTickKey = key;
+      this._sfxWarned = {};
+    }
+    const left = Number(this.tickLeft) || 0;
+    if (left <= 0) return;
+    if (left <= 5 && !this._sfxWarned.w5) {
+      this._sfxWarned.w5 = true;
+      sfx.play('warn');
+    } else if (left <= 3 && !this._sfxWarned.w3) {
+      this._sfxWarned.w3 = true;
+      sfx.play('warn');
+    }
+  }
+
   update(dt) {
     // 动画开关（settings.animation）关闭时发牌动效直接到位，不做逐帧推进
     if (this.dealAnim < 1) {
@@ -2120,6 +2213,10 @@ class TableScene extends Scene {
       this.flashes = this.flashes.filter(f => f.till > now);
     }
     this._tickBubbles();
+    // 公共牌揭示音（翻牌/转牌/河牌）与限时局最后 60s 提示音：放在提前 return 之前，
+    // 保证 all-in 跑马一次亮完牌/结算态也能响到对应的那一声。
+    this._tickBoardSfx();
+    this._tickClockSfx();
 
     // 房间限时到点：房主端结束本桌（好友端等房主最后一张快照，随 snapshot 收尾）
     // playing 态：结束本局并结算；waiting 态：好友房直接关房并离房（不调 _onMatchEnd
@@ -2163,7 +2260,11 @@ class TableScene extends Scene {
       this.tickLeft = Math.max(0, TICK_MAX - Math.floor((Date.now() - this.turnStart) / 1000));
       if (this.tickLeft <= 0) {
         const legal = this.game.legalActions(0);
-        if (legal) this._act(0, legal.canCheck ? 'check' : 'fold');
+        if (legal) {
+          // 超时被动代弃：播专属的 timeout（下行双音），动作音效静默避免两声叠在一起
+          sfx.play('timeout');
+          this._act(0, legal.canCheck ? 'check' : 'fold', undefined, { silent: true });
+        }
       }
     }
 
@@ -2173,6 +2274,10 @@ class TableScene extends Scene {
       const dl = Number(this.remoteDeadline) || 0;
       this.tickLeft = dl ? Math.max(0, Math.ceil((dl - Date.now()) / 1000)) : 0;
     }
+
+    // 「轮到我」提示音 + 倒计时 5s/3s 嘀嗒（本地权威端与好友端镜像共用，按回合去重）
+    this._tickTurnSfx();
+    this._tickCountdownSfx();
 
     // 好友行动超时（房主端兜底）：好友掉线/挂机时，不能因为一个远端座位不动作
     // 就整桌停摆——超时自动过牌（能过牌）或弃牌。计时按「行动座位变化」重置，
@@ -2188,7 +2293,9 @@ class TableScene extends Scene {
           const name = rp.name || ('座位 ' + as);
           this.remoteTurn = null;
           if (legal) {
-            this._act(as, legal.canCheck ? 'check' : 'fold');
+            // 好友超时也播 timeout 提示（提醒房主「这是超时代打」，不是对方主动动作）
+            sfx.play('timeout');
+            this._act(as, legal.canCheck ? 'check' : 'fold', undefined, { silent: true });
             this.router.toast(name + ' 超时，自动' + (legal.canCheck ? '过牌' : '弃牌'));
           }
         }

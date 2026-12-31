@@ -10,11 +10,17 @@
  *
  * 音色一览（全部 < 0.6s，短促不吵）：
  *   deal   发牌/翻公共牌     高频短「唰」
+ *   flop   翻牌三张          三连升调「唰唰唰」
+ *   turnCard 转牌            单声略低「唰」
+ *   riverCard 河牌           单声略高「唰」
  *   check  过牌             桌面轻敲两下（低频咚咚）
- *   bet    跟注/下注         筹码入池（两声高频嗒）
- *   raise  加注             筹码 + 上行双音（提示性更强）
+ *   bet    翻前/翻后下注     筹码入池（两声高频嗒）
+ *   call   跟注             柔和筹码两响（比 bet 低、比 check 亮）
+ *   open   开池加注         筹码 + C5→G5 上行双音（比 raise 柔和）
+ *   raise  加注/再加注      筹码 + 上行双音（提示性更强）
  *   allin  全下             重筹码砸桌 + 三连上行（高张力）
  *   fold   弃牌             低频下滑「噗」
+ *   chip   补码/筹码堆叠    三连清脆筹码声
  *   turn   轮到我行动        柔和双频叮咚（提示音）
  *   win    赢下本手          上行琶音（C-E-G-C）
  *   end    本手结束（未赢）   下行双音（中性收尾）
@@ -112,22 +118,54 @@ const PRESETS = {
   deal(c, t) {
     osc(c, t, 2400, 0.05, 'triangle', 0.10, 1200);
   },
+  // 翻牌：三张连续擦牌声，音高略升，提示三张一起亮
+  flop(c, t) {
+    [2000, 2250, 2500].forEach((f, i) => {
+      osc(c, t + i * 0.045, f, 0.045, 'triangle', 0.09, f * 0.55);
+    });
+  },
+  // 转牌：单声擦牌，比翻牌高一点但不抢
+  turnCard(c, t) {
+    osc(c, t, 2300, 0.05, 'triangle', 0.10, 1300);
+  },
+  // 河牌：单声更亮更短，收尾感
+  riverCard(c, t) {
+    osc(c, t, 2650, 0.055, 'triangle', 0.10, 1500);
+  },
   // 过牌：指节敲桌两下（低频正弦短音）
   check(c, t) {
     osc(c, t, 190, 0.07, 'sine', 0.22);
     osc(c, t + 0.1, 160, 0.07, 'sine', 0.18);
   },
-  // 跟注/下注：筹码入池（两声高频嗒，第二声更轻）
+  // 下注/跟注：筹码入池（两声高频嗒，第二声更轻）
   bet(c, t) {
     osc(c, t, 2100, 0.035, 'square', 0.07);
     osc(c, t + 0.06, 1700, 0.03, 'square', 0.05);
   },
-  // 加注：筹码 + 上行双音（E5→A5），提醒「注码变了」
+  // 跟注：柔和筹码两响（音更低、尾音更圆，和 check 的闷响区分开）
+  call(c, t) {
+    osc(c, t, 1500, 0.035, 'triangle', 0.09);
+    osc(c, t + 0.055, 1300, 0.035, 'triangle', 0.07);
+  },
+  // 开池加注：筹码 + C5→G5 上行双音（比 raise 柔和，听感是「我先开个价」）
+  open(c, t) {
+    osc(c, t, 2100, 0.035, 'square', 0.075);
+    osc(c, t + 0.05, 1700, 0.03, 'square', 0.05);
+    osc(c, t + 0.09, 523, 0.1, 'triangle', 0.10);
+    osc(c, t + 0.17, 784, 0.14, 'triangle', 0.10);
+  },
+  // 加注/再加注：筹码 + 上行双音（E5→A5），提醒「注码变了」
   raise(c, t) {
     osc(c, t, 2100, 0.035, 'square', 0.08);
     osc(c, t + 0.05, 1700, 0.03, 'square', 0.055);
     osc(c, t + 0.1, 659, 0.1, 'triangle', 0.1);
     osc(c, t + 0.18, 880, 0.14, 'triangle', 0.1);
+  },
+  // 补码/筹码堆叠：三连清脆筹码声
+  chip(c, t) {
+    osc(c, t, 2300, 0.03, 'square', 0.06);
+    osc(c, t + 0.05, 2000, 0.03, 'square', 0.055);
+    osc(c, t + 0.1, 1750, 0.035, 'square', 0.05);
   },
   // 全下：重筹码砸桌（低频砰）+ 三连上行（高张力）
   allin(c, t) {
@@ -226,4 +264,14 @@ function play(name) {
   } catch (e) { /* 音频通道偶发占用等：本次静默 */ }
 }
 
-module.exports = { play, unlock, available, isRunning };
+/** 音色是否存在（供调用点/测试校验，避免 play 到不存在的名字静默无声） */
+function has(name) {
+  return !!PRESETS[name];
+}
+
+/** 全部音色名（测试用：校验代码里引用的音色都在清单内） */
+function names() {
+  return Object.keys(PRESETS);
+}
+
+module.exports = { play, unlock, available, isRunning, has, names };

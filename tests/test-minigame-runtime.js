@@ -1818,6 +1818,172 @@ pollT._pollFriend().then(async () => {
     ok(sngWin.nextHandAt === 0 && sngWin.nextTimer === null, 'SNG 夺冠终局清 nextHandAt/nextTimer');
   }
 
+  /* ---------- 25) 牌局音效：动作细分 / 公共牌 / 轮到我 / 倒计时 / 限时 / 聊天 ---------- */
+  {
+    const { actionSound, boardSound } = require('../logic/utils/action-sfx');
+    ok(actionSound('fold') === 'fold' && actionSound('check') === 'check'
+      && actionSound('call') === 'call' && actionSound('allin') === 'allin',
+      '动作音效：弃牌/过牌/跟注/全下各对应同名音色');
+    ok(actionSound('raise', { street: 'preflop', currentBet: 20, bb: 20 }) === 'open',
+      '动作音效：翻前无人加注的加注 = open（开池）');
+    ok(actionSound('raise', { street: 'preflop', currentBet: 60, bb: 20 }) === 'raise',
+      '动作音效：翻前已有人加注 = raise（再加注）');
+    ok(actionSound('raise', { street: 'flop', currentBet: 0, bb: 20 }) === 'bet',
+      '动作音效：翻后无人下注 = bet（下注）');
+    ok(actionSound('raise', { street: 'turn', currentBet: 40, bb: 20 }) === 'raise',
+      '动作音效：翻后已有人下注 = raise（加注）');
+    ok(boardSound(0, 0) === null && boardSound(0, 3) === 'flop'
+      && boardSound(3, 4) === 'turnCard' && boardSound(4, 5) === 'riverCard',
+      '公共牌音效：0→3 翻牌 / 3→4 转牌 / 4→5 河牌');
+
+    // 音色清单与调用点一致性：代码里字面量引用的音色都必须真实存在（避免 chip 这种静默缺档）
+    const sfxMod = require('../logic/utils/sfx');
+    const required = ['deal', 'flop', 'turnCard', 'riverCard', 'check', 'bet', 'call', 'open',
+      'raise', 'allin', 'fold', 'chip', 'turn', 'win', 'end', 'click', 'warn', 'clock',
+      'timeout', 'chat', 'blind', 'eliminate', 'champion'];
+    const absent = required.filter(n => !sfxMod.has(n));
+    ok(absent.length === 0, '音色清单完整（缺失：' + absent.join(',') + '）');
+    const fsMod = require('fs');
+    const pathMod = require('path');
+    const missingNames = [];
+    ['src/scenes/table.js', 'src/main.js'].forEach(rel => {
+      const src = fsMod.readFileSync(pathMod.join(__dirname, '..', rel), 'utf8');
+      src.replace(/sfx\.play\('([a-z0-9_]+)'\)/g, (m, n) => {
+        if (!sfxMod.has(n)) missingNames.push(rel + ':' + n);
+        return m;
+      });
+    });
+    ok(missingNames.length === 0, '代码中字面量 sfx.play 引用的音色都存在（' + missingNames.join(',') + '）');
+
+    // 用 spy 替换 play，实际驱动场景验证接线时机
+    const realPlay = sfxMod.play;
+    const played = [];
+    sfxMod.play = n => { played.push(n); };
+    const sc25 = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 3 });
+    try {
+      const g25 = P.createGame({
+        players: [
+          { id: 'p0', name: '我', seat: 0, stack: 2000, isHuman: true },
+          { id: 'p1', name: '甲', seat: 1, stack: 2000 },
+          { id: 'p2', name: '乙', seat: 2, stack: 2000 }
+        ],
+        sb: 10, bb: 20, dealerSeat: 2, seed: 'sfx25'
+      });
+      sc25.game = g25;
+      sc25.phase = 'playing';
+      sc25.stats = null;
+      sc25._clockWarned = false;
+      sc25._clockWarnedFor = 0;
+      sc25.roomEndAt = 0;
+      g25.startHand();   // 3 人桌初始 dealerSeat=2 → 本手庄家 0 / SB 1 / BB 2 / 首行动 0
+      sc25._clearTimers();
+      sc25._sfxBoardHand = g25.handNo;
+      sc25._sfxBoardLen = 0;
+      sc25._turnSfxOn = true;   // 模拟刚开局已响过 deal（跳过开局 turn）
+      ok(g25.actionSeat === 0, '音效测试前置：3 人桌 dealer=0 时首行动为座位 0');
+
+      // 翻前跟注 → call
+      played.length = 0;
+      sc25._act(0, 'call', 0);
+      sc25._clearTimers();
+      ok(played.indexOf('call') >= 0, '翻前跟注播 call 音效');
+
+      // 翻前开池加注 → open（重置初始庄位，让新一手仍从座位 0 先行动）
+      g25.dealerSeat = 2;
+      g25.startHand();
+      sc25._clearTimers();
+      sc25._turnSfxOn = true;
+      const legal25 = g25.legalActions(0);
+      played.length = 0;
+      sc25._act(0, 'raise', legal25.minRaiseTo);
+      sc25._clearTimers();
+      ok(played.indexOf('open') >= 0, '翻前开池加注播 open 音效');
+
+      // 公共牌揭示：翻牌/转牌/河牌
+      sc25._sfxBoardLen = 0;
+      g25.board = [0, 1, 2];
+      played.length = 0;
+      sc25._tickBoardSfx();
+      ok(played.length === 1 && played[0] === 'flop', '公共牌 3 张播 flop');
+      g25.board = [0, 1, 2, 3];
+      sc25._tickBoardSfx();
+      g25.board = [0, 1, 2, 3, 4];
+      sc25._tickBoardSfx();
+      ok(played.join(',') === 'flop,turnCard,riverCard', '继续发牌依次播 turnCard / riverCard');
+
+      // 轮到我：从「不在我回合」→「我」播一次 turn；持续在我回合不重复
+      played.length = 0;
+      sc25._turnSfxOn = false;
+      g25.result = null;
+      g25.actionSeat = 0;
+      sc25._tickTurnSfx();
+      sc25._tickTurnSfx();
+      ok(played.filter(x => x === 'turn').length === 1, '行动转到我最先播一次 turn，不重复播');
+      ok(sc25._turnSfxOn === true, '_turnSfxOn 记录已在我回合');
+
+      // 倒计时 5s / 3s：各响一次，同一回合不重复
+      played.length = 0;
+      sc25._sfxTickKey = '';
+      sc25._sfxWarned = {};
+      sc25.tickLeft = 5;
+      sc25._tickCountdownSfx();
+      sc25._tickCountdownSfx();
+      sc25.tickLeft = 3;
+      sc25._tickCountdownSfx();
+      sc25._tickCountdownSfx();
+      ok(played.filter(x => x === 'warn').length === 2, '倒计时 5s/3s 各播一次 warn');
+
+      // 超时自动代弃：播 timeout，动作音效静默（不叠两声）
+      g25.dealerSeat = 2;
+      g25.startHand();
+      sc25._clearTimers();
+      sc25.game.result = null;
+      sc25.phase = 'playing';
+      sc25._turnSfxOn = true;
+      sc25.turnStart = Date.now() - 25000;
+      sc25.tickLeft = 0;
+      sc25._clockWarnedFor = 0;
+      played.length = 0;
+      sc25.update(0.016);
+      sc25._clearTimers();
+      ok(played.indexOf('timeout') >= 0, '行动超时播 timeout');
+      ok(played.indexOf('check') < 0 && played.indexOf('fold') < 0,
+        '超时代打不叠加 check/fold 动作音');
+
+      // 限时局最后 60s：同一 roomEndAt 只播一次 clock
+      played.length = 0;
+      sc25.phase = 'playing';
+      sc25.roomEndAt = Date.now() + 30000;
+      sc25._clockWarned = false;
+      sc25._clockWarnedFor = 0;
+      sc25._tickClockSfx();
+      sc25._tickClockSfx();
+      ok(played.filter(x => x === 'clock').length === 1, '限时局最后 60s 只播一次 clock');
+      sc25.roomEndAt = 0;
+
+      // 收到对手气泡播 chat；自己的气泡不响
+      played.length = 0;
+      sc25._chatSfxAt = 0;
+      sc25.sendEmote(1, '好牌');
+      sc25.sendEmote(0, '稳了');
+      ok(played.filter(x => x === 'chat').length === 1, '收到对手气泡播 chat，自己发的不响');
+
+      // 补码播 chip（此前 PRESETS 缺 chip 导致静默）
+      played.length = 0;
+      g25.startHand();
+      sc25._clearTimers();
+      const me25 = g25.seatOf(0);
+      me25.stack = 500;
+      sc25.buyIn = 1000;
+      sc25.rebuy();
+      ok(played.indexOf('chip') >= 0, '补码播 chip 音效');
+    } finally {
+      sfxMod.play = realPlay;
+      sc25._clearTimers();
+      sc25.destroyed = true;
+    }
+  }
+
   report();
 }).catch(e => {
   console.error('异步测试段异常：', e);

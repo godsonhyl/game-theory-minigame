@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.7',
-  desc: '单手结算单按钮底部居中 + 结算单预览基线（6 人/9 人）',
+  version: '0.5.8',
+  desc: '牌局音效补齐：开池 open / 下注 bet / 跟注 call / 公共牌翻牌转牌河牌 / 轮到我 / 倒计时与超时提示',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };
