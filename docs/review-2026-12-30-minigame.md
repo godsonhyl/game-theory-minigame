@@ -695,3 +695,45 @@ runtime 274 → **280**：`waitSplitMyRow(9)===true`、`(2/6/8)===false`；`open
 - test-cards 138 → 147（+9，首页赛制文案 + 领卡回写 + AI 两步选择）
 - test-cloud-integration 47 → 52（+5，云函数事务化/purge 清座位/p_dur 夹取/分页守卫）
 - `npm test` 14 套件全绿（EXIT=0）；`node --check cloudfunctions/pokerApi/index.js` 通过；引擎双副本 `cmp` 一致；版本号 0.5.5（合并远端 0.5.3/0.5.4 之后）。
+
+---
+
+## 18. 每手结束弹出单手结算单（0.5.6）
+
+> 需求：游戏过程中每手结束后弹出结算单，展示各玩家盈亏情况，然后开始下一手。对照旧小程序（`resultModal`）补齐小游戏版缺失的单手结算层。
+
+### 18.1 数据推导：`handSettlement(game)`
+
+`logic/utils/table-view.js` 新增纯函数（与 `diffActLabels` / `markBest` / `buildStyleBars` 同类，无 this、无 wx）：
+- 口径与引擎写 `p.net` 一致：`net = 本手赢得（result.awards 按座位合计）− 本手投入（players[].committed）`；正常结算 `awards` 合计 === 全体 `committed` 合计，所有行 `net` 之和恒为 0。
+- 每行 `{seat, name, committed, awarded, net, isMe, isWinner, folded, handName}`，`handName` 取 `result.evals[seat].name`（弃牌/未摊牌为空）。
+- 参局过滤：`sittingOut` 且无投入无赢得不计；`folded && stack<=0` 且无投入无赢得（已淘汰未发牌）不计；中途站起但 `committed>0` 仍计入（否则账面不守恒）；弃牌零投入的在座玩家仍列出（盈亏 0）。判定不依赖 hole 可见性，本地权威端与好友镜像端（弃牌者 hole 为 null）同口径。
+- 排序：净盈亏降序，同额按座位号升序；`pot = 各行 awarded 之和`。
+
+### 18.2 渲染：`renderHandSettlement`
+
+`src/ui/table-render.js` 在 `renderLog(g, scene)` 之后、教练/对手卡层之前，当 `scene.phase === 'playing' && scene.game && scene.game.result` 时绘制弹层（`handSettlementLayout(rowCount)` + `fmtHandNet`）：
+- 遮罩 `(0, 46, 926, 382)` 压暗桌面，面板宽 452、行高 22、`headerH 52 + n×22 + footerH 46`，n 夹取 1..9，在顶栏下方（y≥46）垂直居中。
+- 标题「第 N 手结算」+ 右侧「共 n 人 · 底池 X」；列头 玩家 / 牌型 / 结果 / 投入 / 赢得 / 盈亏；行内赢家高亮绿条、`（我）` 后缀（seat===0，镜像端已按本座重映射）、结果列 `handName || (isWinner ? '获胜' : folded ? '弃牌' : '—')`、盈亏按正绿/负红/零灰着色。
+- 页脚：本地权威端显示 `nextHandAt` 倒计时提示（`N 秒后自动开始下一手` / `即将自动开始下一手`）+「下一手」按钮（`scene.nextHand()`）；`remoteMode` 居中显示「等待房主开下一手…」，不显示按钮与倒计时。
+- 与局级结算 `renderSettlement`（`phase === 'result'`）互斥；`renderGame` 里旧的「手结束横幅 + 下一手按钮」及本手结束后的底池/边池绘制已删除，由结算单接手。
+
+### 18.3 时序：`HAND_END_DELAY_MS = 5000`
+
+`src/scenes/table.js`：`_onHandEnd` 末尾 `nextHandAt = Date.now() + HAND_END_DELAY_MS` 并挂 `nextTimer = this._later(() => this.nextHand(), HAND_END_DELAY_MS)`（原 3600ms 定时器替换）。`nextHandAt` 为 0 表示未在结算单停留，供渲染层判断倒计时；`onEnter` / `_startHand` / `nextHand`（镜像端分支前也清）/ `_onMatchEnd` / `restart` / `_abortToWaiting` 全部复位清零，防上一手残留倒计时。SNG 终局手走 `_onMatchEnd` 不进结算单。
+
+### 18.4 测试与基线（0.5.6）
+
+- test-minigame-runtime 339 → **390**（+51，§24.1~24.9）：
+  - 24.1 摊牌 4 人 seed 42：4 行、底池 80、零和、赢家 net +60 + handName、`isMe`、排序；
+  - 24.2 弃牌局 3 人 seed 7：3 行、底池 30、赢家 +10 无 handName、零投入弃牌者 net 0、SB 弃牌 −10；
+  - 24.3 边池 100/300/1000：2 条 awards 行、底池 700、座位 2 赢得 700 净 +400，其余 −100/−300；
+  - 24.4 合成过滤/座位映射/null 安全；
+  - 24.5 `fmtHandNet` 与 `handSettlementLayout` n=1..9 的高度/纵坐标/列顺序/按钮在面板内/夹取 1..9；
+  - 24.6 本地渲染：`btn:下一手` 热区命中、标题、行含（我）与 +60 与三条 −20、牌型/投入/赢得/盈亏列、倒计时文案、旧横幅文案不存在、点按钮进下一手（`nextHandAt===0 && nextTimer===null && handNo===2 && result===null`，第二手不显示结算单）；
+  - 24.7 镜像端 `loadSnapshot(snap24, 2, {})`：重映射后本座 0 号 +60、等待房主文案、无倒计时、无 `btn:下一手`；
+  - 24.8 `phase='result'` 无「手结算」而有「再来一局」；
+  - 24.9 生命周期：初始 0、`_onHandEnd` 置 now+5000 与 nextTimer、`nextHand` / `_startHand` / `_onMatchEnd` / `restart` / `_abortToWaiting` 清零、SNG 终局保持 0。
+- `npm test` 14 套件全绿（EXIT=0）：engine 403 / runtime 390 / cards 147 / card-ui 37 / cloud 53 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 75 文件 / check-minigame 18 / pack-rules 23 / cloud-migration 38。
+- 预览：`02-6max-showdown` 场景已验证渲染出结算单（标题「第 1 手结算 · 共 6 人 · 底池 120」、六列齐全、苏晴（我）行、「即将自动开始下一手」与「下一手」按钮）。本机为 Linux，`scripts/preview-table.js` 的 `svgToPng` 只认 Windows Chrome/Edge 路径，未生成 PNG——`docs/ui-preview/02-6max-showdown.png` 基线仍是旧画面，需在 Windows 上跑 `npm run preview:table` 重生成（Linux 字体渲染与基线差 2~5%，不可直接覆盖）。
+- `CLAUDE.md` 新增约定 23（单手结算单口径与 `nextHandAt` 清零点）、打包版本 0.5.6 三处同步（`package.json` / `pack.js` / `upload.js`；`upload.js` desc 更新）；引擎双副本未改（`cmp` 一致）。

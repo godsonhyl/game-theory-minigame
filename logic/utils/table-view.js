@@ -75,8 +75,66 @@ function buildStyleBars(style) {
   ];
 }
 
+/**
+ * 单手结算单数据（每手结束弹层）：从 game.result + 当前 players 推导每位玩家的本手盈亏。
+ *
+ * 口径与引擎写 p.net 一致：net = 本手赢得（awards 合计）− 本手投入（committed）。
+ * 正常结算 awards 合计 === 全体 committed 合计，所有行 net 之和恒为 0；引擎
+ * 「无人可赢按出资退回」的防御性退款分支不产生 awards 行（属损坏态兜底），
+ * 这里不做额外修正，保持与 p.net 同源同口径。
+ *
+ * 参局判定（本地权威端与镜像端同口径，不依赖 hole 是否可见——镜像端弃牌者的
+ * hole 会被快照置 null）：
+ *   - 空位 / 提前站起且本手无投入无赢得（sittingOut）不计；
+ *   - 已淘汰未发牌的座位（stack<=0 且 folded 且无投入无赢得）不计；
+ *   - 中途站起者本手已投入筹码（committed>0）仍计入，否则账面不守恒；
+ *   - 弃牌但零投入的在座玩家（stack>0）仍计入（盈亏 0），保证「各个玩家」齐全。
+ * 排序：净盈亏降序（赢家在前），同额按座位号升序。
+ *
+ * @param {Object} game 含 result（winners/awards/evals）与 players（seat/name/committed/folded/sittingOut/stack）
+ * @returns {null|{rows: Array<{seat:number,name:string,committed:number,awarded:number,
+ *   net:number,isMe:boolean,isWinner:boolean,folded:boolean,handName:string}>, pot:number}}
+ */
+function handSettlement(game) {
+  const result = game && game.result;
+  if (!result || !Array.isArray(game.players)) return null;
+  const awardBySeat = {};
+  (result.awards || []).forEach(a => {
+    const s = Number(a && a.seat);
+    if (!isFinite(s)) return;
+    awardBySeat[s] = (awardBySeat[s] || 0) + (Number(a.amount) || 0);
+  });
+  const winSet = {};
+  (result.winners || []).forEach(s => { winSet[Number(s)] = true; });
+  const evals = result.evals || {};
+  const rows = [];
+  game.players.forEach(p => {
+    const seat = Number(p && p.seat);
+    if (!isFinite(seat)) return;
+    const awarded = awardBySeat[seat] || 0;
+    const committed = Number(p.committed) || 0;
+    if (p.sittingOut && committed <= 0 && awarded <= 0) return;
+    if (p.folded && committed <= 0 && awarded <= 0 && (Number(p.stack) || 0) <= 0) return;
+    const ev = evals[seat];
+    rows.push({
+      seat,
+      name: p.name || ('座位' + seat),
+      committed,
+      awarded,
+      net: awarded - committed,
+      isMe: seat === 0,
+      isWinner: !!winSet[seat],
+      folded: !!p.folded,
+      handName: (ev && ev.name) || ''
+    });
+  });
+  rows.sort((a, b) => (b.net - a.net) || (a.seat - b.seat));
+  return { rows, pot: rows.reduce((s, r) => s + r.awarded, 0) };
+}
+
 module.exports = {
   diffActLabels,
   markBest,
-  buildStyleBars
+  buildStyleBars,
+  handSettlement
 };

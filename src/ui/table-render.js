@@ -9,6 +9,7 @@ const theme = require('../runtime/theme');
 const W = require('./widgets');
 const P = require('../../logic/core/poker-core.js');
 const tableFormat = require('../../logic/utils/table-format');
+const tableView = require('../../logic/utils/table-view');
 
 const C = theme.color;
 const CX = 463;
@@ -159,6 +160,12 @@ function renderTable(g, input, scene) {
     renderGame(g, hit, scene);
   }
   renderLog(g, scene);
+  // 单手结算单：每手结束弹出（画在日志之后盖住它，又在读数卡/教练详情之前
+  // 让这两个弹层仍能在其上打开）。局级结算（phase==='result'）由 renderSettlement
+  // 接管，两者条件互斥、不叠加。
+  if (scene.phase === 'playing' && scene.game && scene.game.result) {
+    renderHandSettlement(g, hit, scene);
+  }
   // 教学层：教练卡（仅练习模式）→ 读数卡 → 教练详情（后画的在上层，命中优先级同序）
   if (scene.phase !== 'waiting') renderCoach(g, hit, scene);
   if (scene.oppCard) renderOppCard(g, hit, scene);
@@ -195,7 +202,7 @@ function renderGame(g, hit, scene) {
     else W.roundRect(g, bx, BOARD.y, BOARD.w, BOARD.h, 6, 'rgba(255,255,255,0.035)', 'rgba(217,178,103,0.16)', 1);
   }
 
-  // ── 底池与边池（本手结束后不再显示，由结算横幅接手）──
+  // ── 底池与边池（本手结束后不再显示，由结算单接手）──
   const pot = game.potTotal ? game.potTotal() : 0;
   if (!game.result) {
     chipAt(g, CX, 232, '底池 ' + pot, { size: theme.font.md, h: 26 });
@@ -428,33 +435,6 @@ function renderGame(g, hit, scene) {
     });
   });
 
-  // ── 结算横幅：只在牌局内（game.result）且尚未进入局级结算（phase!=='result'）显示 ──
-  // 局级结算由 renderSettlement 接管，避免两层叠加把「下一手」与「再来一局」并列。
-  // 位置放在底池区（此时底池已结算为空），不再压住我的面板与行动栏。
-  if (game.result && scene.phase !== 'result') {
-    const winners = game.result.winners || [];
-    const myWin = winners.indexOf(0) >= 0;
-    const myAward = (game.result.awards || []).filter(a => a.seat === 0).reduce((s, a) => s + a.amount, 0);
-    const bw = 372, bh = 62, bx = CX - bw / 2, by = 230;
-    W.roundRect(g, bx, by, bw, bh, 12, 'rgba(9,22,18,0.95)', myWin ? C.green : C.goldDim, myWin ? 2 : 1);
-    W.text(g, myWin ? `你赢下底池 +${myAward}` : '本手结束', bx + 16, by + 22, {
-      size: theme.font.lg, weight: '700', color: myWin ? C.green : C.text
-    });
-    W.text(g, winners.map(s => (game.seatOf(s) || {}).name || ('座位' + s)).join('、') + ' 获胜',
-      bx + 16, by + 44, { size: theme.font.xs, color: C.muted, maxWidth: bw - 128 });
-    if (scene.remoteMode) {
-      // 好友端不是权威端：本地推进引擎只会把镜像打乱，这里只提示等待房主
-      W.text(g, '等待房主开下一手…', bx + bw - 16, by + 31, {
-        size: theme.font.xs, color: C.dim, align: 'right'
-      });
-    } else {
-      W.button(g, hit, {
-        x: bx + bw - 104, y: by + 16, w: 88, h: 30, label: '下一手', variant: 'primary',
-        fontSize: theme.font.sm, onClick: () => scene.nextHand()
-      });
-    }
-  }
-
   // ── 行动栏 ──
   // 好友端也要能操作：动作经 roomSync.pushAction 上行，由房主权威端应用。
   // 仅在牌局进行中（phase==='playing'）且轮到我时渲染，结算/等待阶段不显示。
@@ -473,6 +453,153 @@ function renderGame(g, hit, scene) {
   // 局级结算面板：phase==='result' 时显示在最上层（不要求 !game.result，
   // AI 桌 _onMatchEnd 可在 game.result 仍在场时进入 result 阶段）。
   if (scene.phase === 'result') renderSettlement(g, hit, scene);
+}
+
+/**
+ * 单手结算单布局（渲染与单测共用）：按玩家行数自适应该卡高度，纵向居中在
+ * 顶栏（46）以下的可视区。最多 9 行时 h=296、y=89、底边 385，仍在 926×428 内；
+ * 列固定为 玩家 | 牌型/结果 | 投入 | 赢得 | 盈亏（右侧三列右对齐）。
+ * 改行高/列位必须同步 tests/test-minigame-runtime.js 的 handSettlementLayout 断言。
+ */
+const HAND_SETTLE = {
+  w: 452, headerH: 52, rowH: 22, footerH: 46, padX: 18,
+  cols: { hand: 136, commit: 262, won: 354, net: 434 },
+  btnW: 96, btnH: 30
+};
+
+function handSettlementLayout(rowCount) {
+  const n = Math.max(1, Math.min(9, rowCount | 0));
+  const w = HAND_SETTLE.w;
+  const h = HAND_SETTLE.headerH + n * HAND_SETTLE.rowH + HAND_SETTLE.footerH;
+  const top = 46, bottom = theme.DESIGN_H;
+  const x = Math.round(CX - w / 2);
+  const y = Math.round(top + Math.max(0, (bottom - top - h) / 2));
+  const rowsBottom = y + HAND_SETTLE.headerH + n * HAND_SETTLE.rowH;
+  return {
+    w, h, x, y,
+    rowH: HAND_SETTLE.rowH,
+    titleY: y + 20,
+    colHeaderY: y + 40,
+    dividerY: y + 47,
+    rowsY: y + HAND_SETTLE.headerH,
+    footerY: rowsBottom,
+    cols: {
+      name: x + HAND_SETTLE.padX,
+      hand: x + HAND_SETTLE.cols.hand,
+      commit: x + HAND_SETTLE.cols.commit,
+      won: x + HAND_SETTLE.cols.won,
+      net: x + HAND_SETTLE.cols.net
+    },
+    btn: {
+      x: x + w - HAND_SETTLE.padX - HAND_SETTLE.btnW,
+      y: y + h - 44,
+      w: HAND_SETTLE.btnW, h: HAND_SETTLE.btnH
+    },
+    hintX: x + HAND_SETTLE.padX,
+    hintY: y + h - 29
+  };
+}
+
+/** 盈亏文案：正数带 +，负数原样带 -，零显示 0 */
+function fmtHandNet(n) {
+  const v = Number(n) || 0;
+  return v > 0 ? '+' + v : String(v);
+}
+
+/**
+ * 单手结算单（每手结束弹层）：逐位玩家展示本手 投入 / 赢得 / 盈亏。
+ *
+ * - 数据口径单一来源是 logic/utils/table-view.js 的 handSettlement（与引擎写
+ *   p.net 的公式一致：赢得 − 投入），本地权威端与好友镜像端共用同一份推导，
+ *   镜像端 result / committed / evals 已由引擎 loadSnapshot 按本地座位重映射。
+ * - 只画不改状态：不登记任何阻塞遮罩命中（与 renderSettlement 同款模态），
+ *   命中区只有「下一手」按钮；好友端（remoteMode）不显示按钮，只提示等待房主。
+ * - 触发条件在 renderTable：phase==='playing' && game.result——局级结算
+ *   （phase==='result'）由 renderSettlement 接管，两者不叠加。
+ */
+function renderHandSettlement(g, hit, scene) {
+  const game = scene.game;
+  const data = tableView.handSettlement(game);
+  if (!data || !data.rows.length) return;
+  const L = handSettlementLayout(data.rows.length);
+  // 模态压暗：只压顶栏以下，顶栏的手数/盲注仍可见（与 renderSettlement 同口径）
+  g.save();
+  g.fillStyle = 'rgba(4,10,8,0.62)';
+  g.fillRect(0, 46, theme.DESIGN_W, theme.DESIGN_H - 46);
+  g.restore();
+  W.panel(g, L.x, L.y, L.w, L.h, { radius: 12, fill: C.panel, stroke: C.goldDim });
+
+  // ── 标题行：第 N 手结算 + 底池/人数 ──
+  W.text(g, `第 ${game.handNo != null ? game.handNo : '-'} 手结算`, L.x + HAND_SETTLE.padX, L.titleY, {
+    size: theme.font.md, weight: '700', color: C.gold
+  });
+  W.text(g, `共 ${data.rows.length} 人 · 底池 ${data.pot}`, L.x + L.w - HAND_SETTLE.padX, L.titleY, {
+    size: theme.font.xs, color: C.muted, align: 'right'
+  });
+
+  // ── 列表头 ──
+  const col = L.cols;
+  W.text(g, '玩家', col.name, L.colHeaderY, { size: 9, color: C.dim });
+  W.text(g, '牌型/结果', col.hand, L.colHeaderY, { size: 9, color: C.dim });
+  W.text(g, '投入', col.commit, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
+  W.text(g, '赢得', col.won, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
+  W.text(g, '盈亏', col.net, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
+  W.divider(g, L.x + 14, L.dividerY, L.w - 28, 'rgba(42,86,70,0.55)');
+
+  // ── 玩家行（赢家在前）──
+  data.rows.forEach((r, i) => {
+    const ry = L.rowsY + i * L.rowH;
+    const cy = ry + L.rowH / 2;
+    if (r.isWinner || r.isMe) {
+      W.roundRect(g, L.x + 10, ry + 1, L.w - 20, L.rowH - 2, 6,
+        r.isWinner ? 'rgba(65,200,137,0.13)' : 'rgba(232,188,106,0.09)', null);
+    }
+    if (r.isWinner) {
+      W.roundRect(g, L.x + 12, ry + 4, 3, L.rowH - 8, 2, C.green, null);
+    }
+    const name = r.name + (r.isMe ? '（我）' : '');
+    W.text(g, name, col.name, cy, {
+      size: theme.font.sm,
+      weight: r.isMe || r.isWinner ? '700' : '400',
+      color: r.isMe ? C.gold : (r.folded && !r.isWinner ? C.muted : C.text),
+      maxWidth: 108
+    });
+    const status = r.handName || (r.isWinner ? '获胜' : (r.folded ? '弃牌' : '—'));
+    W.text(g, status, col.hand, cy, {
+      size: theme.font.xs,
+      color: r.isWinner ? C.green : C.muted,
+      maxWidth: 92
+    });
+    W.text(g, String(r.committed), col.commit, cy, {
+      size: theme.font.xs, color: r.committed > 0 ? C.muted : C.dim, align: 'right'
+    });
+    W.text(g, r.awarded > 0 ? String(r.awarded) : '—', col.won, cy, {
+      size: theme.font.xs, color: r.awarded > 0 ? C.text : C.dim, align: 'right'
+    });
+    W.text(g, fmtHandNet(r.net), col.net, cy, {
+      size: theme.font.sm, weight: '700', align: 'right',
+      color: r.net > 0 ? C.green : (r.net < 0 ? C.red : C.muted)
+    });
+  });
+
+  // ── 底部：自动开下一手倒计时 + 「下一手」按钮（好友端只等房主）──
+  W.divider(g, L.x + 14, L.footerY, L.w - 28, 'rgba(42,86,70,0.55)');
+  if (scene.remoteMode) {
+    // 好友端不是权威端：本地推进引擎只会把镜像打乱，这里只提示等待房主
+    W.text(g, '等待房主开下一手…', L.x + L.w / 2, L.hintY, {
+      size: theme.font.sm, color: C.muted, align: 'center'
+    });
+  } else {
+    const left = scene.nextHandAt
+      ? Math.max(0, Math.ceil((scene.nextHandAt - Date.now()) / 1000)) : 0;
+    W.text(g, left > 0 ? `${left} 秒后自动开始下一手` : '即将自动开始下一手', L.hintX, L.hintY, {
+      size: theme.font.xs, color: C.dim
+    });
+    W.button(g, hit, {
+      x: L.btn.x, y: L.btn.y, w: L.btn.w, h: L.btn.h, label: '下一手', variant: 'primary',
+      fontSize: theme.font.sm, onClick: () => scene.nextHand()
+    });
+  }
 }
 
 /**
@@ -1254,5 +1381,6 @@ function renderCoachModal(g, hit, scene) {
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout,
+  handSettlementLayout, fmtHandNet
 };

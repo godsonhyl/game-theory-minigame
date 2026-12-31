@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.5',
-  desc: 'review 修复批 + 等待室「我」自适应分行 + 加注自定义提示',
+  version: '0.5.6',
+  desc: '单手结算单（每手结束展示各玩家盈亏）+ 5 秒自动开下一手',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

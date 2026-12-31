@@ -31,6 +31,9 @@ const styleAnalyzer = require('../../logic/utils/style-analyzer');
 const BOT_NAMES = ['林小满', '陈默', '苏晴', '赵岩', '周叙', '顾清', '沈舟', '陆离', '许安'];
 const TICK_MAX = 20;
 const SNG_BLIND_SEC = 180;
+// 单手结算单停留时长（毫秒）：每手结束弹出结算单展示各玩家盈亏，到点自动开下一手；
+// 玩家也可点「下一手」立即继续。9 人桌逐行读完 投入/赢得/盈亏约需这几秒，别调太短。
+const HAND_END_DELAY_MS = 5000;
 
 class TableScene extends Scene {
   onEnter(params) {
@@ -71,6 +74,8 @@ class TableScene extends Scene {
     this.turnStart = 0;
     this.lastAction = {};
     this.nextTimer = null;
+    // 单手结算单自动开下一手的截止时间戳（渲染层倒计时用）；0 = 未在结算单停留
+    this.nextHandAt = 0;
     this.aiTimer = null;
     this.syncTimer = null;
     this.heartbeatAt = 0;
@@ -969,10 +974,12 @@ class TableScene extends Scene {
       this._humanActedThisHand = false;
     }
     if (this.stats) opponentStats.noteHandStart(this.stats);
-    // 新手牌开始：收起上一手残留的读数卡/教练展开/飘字与建议缓存
+    // 新手牌开始：收起上一手残留的读数卡/教练展开/飘字与建议缓存；
+    // 结算单停留态（nextHandAt）随之结束，否则渲染层倒计时会残留在下一手
     this.oppCard = null;
     this.coachOpen = false;
     this.flashes = [];
+    this.nextHandAt = 0;
     this._adviceKey = '';
     // 首次开局给一条一次性提示（长按看读数 / 教练卡），之后不再刷屏
     if (!this._hintShown && this.mode === 'ai') {
@@ -998,6 +1005,7 @@ class TableScene extends Scene {
     this._clearTimers();
     this.aiTimer = null;
     this.nextTimer = null;
+    this.nextHandAt = 0;
     this.phase = 'waiting';
     this._lastPlayFp = null;
     this._lastEndedFp = null;
@@ -1010,6 +1018,7 @@ class TableScene extends Scene {
 
   nextHand() {
     if (this.nextTimer) { clearTimeout(this.nextTimer); this.nextTimer = null; }
+    this.nextHandAt = 0;
     if (this.remoteMode) {
       // 好友端不是权威端：本地 startHand 会用本地牌堆重发一手、把镜像打乱
       // （phase==='result' 时更会走 restart() 直接脱离镜像），只能上行「已准备」等房主开牌。
@@ -1409,7 +1418,9 @@ class TableScene extends Scene {
     // 不挂 nextTimer 自动开新局——结算面板显示到玩家手动「再来一局」为止。
     if (this.phase === 'result') return;
     this._saveProgress();
-    this.nextTimer = this._later(() => this.nextHand(), 3600);
+    // 单手结算单先停 HAND_END_DELAY_MS 展示各玩家盈亏，再自动开下一手
+    this.nextHandAt = Date.now() + HAND_END_DELAY_MS;
+    this.nextTimer = this._later(() => this.nextHand(), HAND_END_DELAY_MS);
   }
 
   /**
@@ -1574,6 +1585,7 @@ class TableScene extends Scene {
     // timers 数组保留对应 id 不影响（_clearTimers 会一并清，这里只单独清槽位指针）。
     if (this.aiTimer) { clearTimeout(this.aiTimer); this.aiTimer = null; }
     if (this.nextTimer) { clearTimeout(this.nextTimer); this.nextTimer = null; }
+    this.nextHandAt = 0;
     this.phase = 'result';
     // SNG：先兜底补齐未记名次座位（极端路径：startHand 失败 / 站起致开局人数不足），
     // 并把我的名次从 sngPlaces 回填 sngPlacement，再生成 summary——否则摘要里的
@@ -1778,6 +1790,7 @@ class TableScene extends Scene {
     this.sb = this.sngMode ? 15 : 10;
     this.bb = this.sngMode ? 30 : 20;
     this.summary = null;
+    this.nextHandAt = 0;
     this.buyTotal = this.buyIn;
     this.sittingOut = false;
     this.winStreak = 0;
