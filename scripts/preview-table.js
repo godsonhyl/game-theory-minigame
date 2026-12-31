@@ -184,7 +184,7 @@ class Recorder {
 
   stroke() {
     if (!this.d.length) return;
-    this.parts.push(`<path d="${this.d.join(' ')}" fill="none" stroke="${this._paint(this.strokeStyle)}" stroke-width="${round(this.lineWidth)}" stroke-linecap="butt"/>`);
+    this.parts.push(`<path d="${this.d.join(' ')}" fill="none" stroke="${this._paint(this.strokeStyle)}" stroke-width="${round(this.lineWidth)}" stroke-linecap="butt" ${this.globalAlpha < 1 ? `opacity="${this.globalAlpha}"` : ''}/>`);
   }
 
   fillText(str, x, y) {
@@ -309,6 +309,21 @@ function playToHero(game) {
   }
 }
 
+/**
+ * 预览是静态帧：把日志时间整体推旧，让动作 pill 停在「已收干净」的常态，
+ * 只留 freshSeat 那一枚保持新鲜，用来展示脉冲高亮的样子。
+ */
+function ageActions(game, freshSeat) {
+  const log = (game && game.log) || [];
+  log.forEach(e => { e.t = Date.now() - 6000; });
+  if (freshSeat == null) return;
+  const re = /^座位(\d+)\s+\S+\s+(弃牌|过牌|跟注|全下|下注|加注)/;
+  for (let i = log.length - 1; i >= 0; i--) {
+    const m = re.exec(String(log[i].text || ''));
+    if (m && Number(m[1]) === freshSeat) { log[i].t = Date.now(); break; }
+  }
+}
+
 function svgToPng(svg, outBase) {
   const html = `<!doctype html><html><head><meta charset="utf-8"><style>
   html,body{margin:0;padding:0;background:${theme.color.bg};}
@@ -358,6 +373,7 @@ function main() {
   playToHero(g1);
   const s1 = makeScene(g1, { mode: 'sng', coachOpen: false });
   s1.scene.tickLeft = 12;
+  ageActions(g1, 1);   // 只让 1 号位（陈默跟注）保持新鲜，展示反色 + 光环的脉冲高亮
   render('01-6max-flop', s1.scene, outDir);
 
   // 2) 6 人桌 · 河牌摊牌（亮牌 + 赢家 + 飘字）
@@ -374,6 +390,7 @@ function main() {
   const s2 = makeScene(g2, { mode: 'sng' });
   s2.scene.flashes = [{ seat: 0, text: '+1580', name: '一对 K' }];
   s2.scene.bubbles = [{ seat: 2, text: '好牌', t: Date.now() }];
+  ageActions(g2);
   render('02-6max-showdown', s2.scene, outDir);
 
   // 3) 9 人桌 · 翻前（最挤的布局）

@@ -149,7 +149,7 @@ function renderGame(g, hit, scene) {
 
   // ── 座位：对手牌悬浮在面板上方，我的牌在面板内右侧 ──
   const betChips = [];
-  const tags = actionTags(game);
+  const tags = actionTagEntries(game);
   game.players.forEach((p, i) => {
     const pos = positions[i] || positions[0];
     const isMe = i === 0;
@@ -255,7 +255,8 @@ function renderGame(g, hit, scene) {
     // ── 动作标签：本手最后动作（下注/加注/跟注/过牌/全下/弃牌）挂在面板外侧 ──
     // 行动中的座位靠金框 + 倒计时，不再重复挂标签
     const sceneTag = scene.lastAction && scene.lastAction[p.seat];
-    const label = tags[p.seat] || (sceneTag && sceneTag !== '行动中' ? sceneTag : '') ||
+    const label = (tags[p.seat] && tags[p.seat].label) ||
+      (sceneTag && sceneTag !== '行动中' ? sceneTag : '') ||
       (p.folded ? '弃牌' : '');
     if (label && !active) {
       const lw = Math.max(30, nameWidth(g, label, theme.font.xs, 84) + 14);
@@ -263,9 +264,22 @@ function renderGame(g, hit, scene) {
       const lx = isMe ? x - 8 - lw
         : (pos.x > CX + 40 ? x - 8 - lw : x + w + 4);
       const ly = pos.y - 16;
-      W.roundRect(g, lx, ly, lw, 17, 8, 'rgba(10,24,19,0.94)', actionColor(label), 1);
+      const tone = actionColor(label);
+      // 刚发生的动作闪一下：外扩光环 + 前 0.3 相位反色填充，1.4s 内收干净
+      const k = flashPhase(tags[p.seat] && tags[p.seat].at);
+      if (k !== null) {
+        const grow = k * 5;
+        g.save();
+        g.globalAlpha = (1 - k) * 0.9;
+        W.roundRect(g, lx - 2 - grow, ly - 2 - grow, lw + 4 + grow * 2, 17 + 4 + grow * 2,
+          9 + grow, null, tone, k < 0.35 ? 2 : 1);
+        g.restore();
+      }
+      // 强动作（下注/加注/全下/跟注）才反色打眼；过牌/弃牌只走光环，免得一直在闪
+      const hot = k !== null && k < 0.35 && ACTION_TONE[label] !== 'muted' && ACTION_TONE[label] !== 'dim';
+      W.roundRect(g, lx, ly, lw, 17, 8, hot ? tone : 'rgba(10,24,19,0.94)', tone, 1);
       W.text(g, label, lx + lw / 2, ly + 9, {
-        size: theme.font.xs, weight: '600', color: actionColor(label), align: 'center'
+        size: theme.font.xs, weight: '600', color: hot ? '#101d18' : tone, align: 'center'
       });
     }
     // 倒计时：贴在面板右侧外面，不压牌也不压名字
@@ -649,14 +663,14 @@ function tableSubtitle(scene) {
   return parts.filter(Boolean).join(' · ');
 }
 
-/** 把胶囊按圆心摆放（底池、下注额这类需要居中的标签） */
 /**
  * 从引擎日志反推「本手每个座位最后一次动作」。
  * 引擎日志只有文本（`座位2 张三 加注 至 160`），没有结构化字段，所以按文案解析；
  * 好处是房主端和好友镜像端都能拿到（snapshot 带 log），不依赖各自维护的 UI 状态。
  * 只扫本手（`—— 第 N 手` 之后），避免上一手的动作残留成幽灵标签。
+ * 返回 { 座位号: { label, at } }，at 是日志时间戳（用来做脉冲高亮）。
  */
-function actionTags(game) {
+function actionTagEntries(game) {
   const out = {};
   const log = (game && game.log) || [];
   let start = 0;
@@ -667,9 +681,32 @@ function actionTags(game) {
   const re = /^座位(\d+)\s+\S+\s+(弃牌|过牌|跟注|全下|下注|加注)/;
   for (let i = start; i < log.length; i++) {
     const m = re.exec(String(log[i].text || ''));
-    if (m) out[Number(m[1])] = m[2];
+    if (m) out[Number(m[1])] = { label: m[2], at: log[i].t || 0 };
   }
   return out;
+}
+
+/** 只要标签文案时用这个（{ 座位号: '加注' }） */
+function actionTags(game) {
+  const out = {};
+  const entries = actionTagEntries(game);
+  Object.keys(entries).forEach(seat => { out[seat] = entries[seat].label; });
+  return out;
+}
+
+/**
+ * 动作标签的「脉冲」相位：0 表示刚发生、1 表示刚好放完、null 表示不该闪。
+ * 日志时间戳来自**动作发生那一端**的时钟，好友镜像端会有漂移：
+ * 落后太多（正常历史）→ 不闪；超出未来容差（对端时钟快）→ 也不闪，
+ * 否则会把一枚永远闪不停的 pill 印在屏幕上。
+ */
+const FLASH_MS = 1400;
+const FLASH_FUTURE_TOL = 600;
+function flashPhase(at, now) {
+  if (!at) return null;
+  const age = (now || Date.now()) - at;
+  if (age < -FLASH_FUTURE_TOL || age > FLASH_MS) return null;
+  return Math.max(0, Math.min(1, age / FLASH_MS));
 }
 
 const ACTION_TONE = {
@@ -851,4 +888,7 @@ function renderCoachModal(g, hit, scene) {
   });
 }
 
-module.exports = { renderTable, seatPositions, seatBoxes, levelName, livePotLayers, actionTags, SEAT, BOARD };
+module.exports = {
+  renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
+  actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD
+};

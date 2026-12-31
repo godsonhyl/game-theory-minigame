@@ -308,6 +308,10 @@ this.sb = Math.round(this.bb / 2);
 1. **数据源是引擎日志反推**（`actionTags(game)`，导出并加了 3 条单测），不是各端自己维护的 UI 状态。原因是好友镜像端每次 `publishState` 轮询都会 `this.lastAction = {}` 重置，只给当前行动者写「行动中」——各端自维护的状态在镜像端一定是空的。日志是 snapshot 的一部分，两端都能拿到，所以按 `座位N 名字 动作` 的文案解析最稳。只扫 `—— 第 N 手` 之后的行，避免上一手的动作残留成幽灵标签。
 2. **挂位按「远离桌心」那一侧**：左半区座位挂面板右侧、右半区挂面板左侧、我挂自己面板左侧。挂面板上方会撞悬浮底牌，挂面板下方会撞内侧邻座底牌（这也是下注胶囊改径向的原因）。`pos.y - 16` 的高度刚好贴住底牌下沿，不压牌也不压筹码。
 
+**脉冲高亮**（`flashPhase(at, now)`，导出并单测）：动作发生后的 1.4s 内，pill 外面套一圈逐渐外扩、逐渐淡掉的同色光环；前 0.35 相位再反色填充一次（下注/加注/全下/跟注这类强动作才反色，过牌/弃牌只走光环，免得一直在闪）。时间基准取日志条目自带的 `t`，不用本地状态，所以房主端和好友端一致。
+
+时钟漂移的坑必须挡：日志 `t` 是**动作发生那一端**的 `Date.now()`，好友镜像端可能拿到「未来时间」（对端时钟快）。所以窗口是 `[-600ms, 1400ms]`——落后太多按历史处理不闪，超前超出容差也不闪，否则会有一枚永远闪不停的 pill 焊在屏幕上（1.4s 的窗口如果只用 `age < FLASH_MS`，`age` 为负数就恒成立）。
+
 ### 8.3 测试
 
 - `table-render.js` 新导出 `seatBoxes(total)`（面板 + 悬浮牌块的真实矩形），`tests/test-minigame-runtime.js` 第 2 节「2~9 人桌不重叠」从旧的 `|dx|<100 && |dy|<50` 阈值改成**真实矩形相交 + 可视区检查**（顶栏 46 / 行动栏 374 之间），另加两条尺寸断言（对手底牌露出高度 > 0、公共牌 ≥ 50 宽）。
@@ -315,6 +319,6 @@ this.sb = Math.round(this.bb / 2);
 
 ### 8.4 回归
 
-`npm test` 全绿：engine 372 / **runtime 153** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 256.0 KB（压缩后，上限 4MB）。
+`npm test` 全绿：engine 372 / **runtime 159** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 256.7 KB（压缩后，上限 4MB）。
 
 预览图见 `docs/ui-preview/`（01~06）。暂未处理：`renderLog` 仍只显示 2 行（旧版信息量问题，等宽高定了再谈滚动）；右中那个孤立手柄图标不是本项目绘制，判断为开发者工具的调试覆盖物。

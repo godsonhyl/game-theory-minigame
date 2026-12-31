@@ -58,7 +58,9 @@ global.wx = {
 const { GameCanvas } = require('../src/runtime/canvas');
 const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
-const { seatPositions, seatBoxes, actionTags, SEAT, BOARD } = require('../src/ui/table-render');
+const {
+  seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD
+} = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
 const { ProfileScene } = require('../src/scenes/profile');
@@ -111,8 +113,18 @@ const foldSeat = gTag.actionSeat;
 gTag.act(foldSeat, 'fold');
 ok(actionTags(gTag)[foldSeat] === '弃牌', '动作标签：从日志解析出弃牌');
 ok(Object.keys(actionTags(gTag)).length === 1, '动作标签只记本手已动作的座位（盲注不算动作）');
+const tagEntry = actionTagEntries(gTag)[foldSeat];
+ok(!!tagEntry && tagEntry.label === '弃牌' && tagEntry.at > 0, '动作条目带 label + 时间戳');
 gTag.startHand();
 ok(Object.keys(actionTags(gTag)).length === 0, '换手后动作标签清空，不残留上一手');
+
+/* ---------- 2c) 动作脉冲高亮的时间窗口 ---------- */
+ok(flashPhase(Date.now()) === 0, '刚发生的动作相位为 0（满亮）');
+const midPhase = flashPhase(Date.now() - FLASH_MS / 2);
+ok(midPhase > 0.4 && midPhase < 0.6, '半程相位≈0.5（' + (midPhase || 0).toFixed(2) + '）');
+ok(flashPhase(Date.now() - FLASH_MS - 100) === null, '超出窗口不再闪');
+ok(flashPhase(Date.now() + 1000) === null, '对端时钟超前超出容差时不闪（避免永久闪烁）');
+ok(flashPhase(0) === null, '没有时间戳（旧存档）不闪');
 
 /* ---------- 3) 场景栈与绘制 ---------- */
 mgr.reLaunch(HomeScene);
