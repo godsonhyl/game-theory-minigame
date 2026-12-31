@@ -904,9 +904,9 @@ class TableScene extends Scene {
   openRaise() {
     const legal = this._legal();
     if (!legal || !legal.canRaise) return;
-    // 初始 raiseTo 取区间中点（向下取整到 10 的倍数），保留原手感；±20/预设档另算。
-    this.raiseTo = Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo,
-      Math.round((legal.minRaiseTo + legal.maxRaiseTo) / 2 / 10) * 10));
+    // 初始金额 = 最小加注（最保守的合法值）：中点起步容易一点就抬高注额，
+    // 想加更多用预设档 / 点金额或「自定义」输入。
+    this.raiseTo = Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo, legal.minRaiseTo));
     this.raiseOpen = true;
   }
 
@@ -1001,7 +1001,16 @@ class TableScene extends Scene {
           this.router.toast('请输入有效金额');
           return;
         }
+        const legal = this._legal();
+        const min = legal ? Number(legal.minRaiseTo) || 0 : 0;
+        const max = legal ? Number(legal.maxRaiseTo) || 0 : 0;
         this.setRaiseTo(n);
+        // 越界不是错，直接夹到合法边界并明确告知，避免玩家以为输入没生效
+        if (min && max && (n < min || n > max)) {
+          this.router.toast(`超出范围，已取 ${this.raiseTo}（${min}~${max}）`);
+        } else {
+          this.router.toast('加注至 ' + this.raiseTo);
+        }
         this.raiseOpen = true;
       });
   }

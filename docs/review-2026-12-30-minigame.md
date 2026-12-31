@@ -620,3 +620,39 @@ runtime 新增第 21/22 节：12 个房间分 3 页且每次 `actionSheet` ≤6 
 ### 15.5 测试与基线（0.5.2）
 
 runtime 274 项：读数卡新增「提示框可容 3 行」「本手统计与打法风格同基线」两条断言；加注面板下沿断言由 `≤374` 改 `≤376`（配合新几何）。`npm test` 14 套件全绿；11 张预览 2x 重生成。
+
+---
+
+## 16. 等待室自适应分行 + 加注默认最小 / 点数字自定义（0.5.3）
+
+§15.1 把「我」**无条件**单独占一行，用户看 8 人好友房预览后指出：偶数桌时「我」独占一行反而把两列网格挤成 4 行不等长，要求**按奇偶自适应**——奇数总数（其余玩家为偶数）才单独占行，偶数总数并回两列网格保持原样。
+
+### 16.1 `waitSplitMyRow(total)`
+
+导出纯函数：`total > 2 && total % 2 === 1`。9 人桌 → true（我独占 + 其余 8 人两列），8 人桌 → false（并回两列网格，我在左上第一格仍用金框/金色加粗/「你（我）」后缀区分）。
+
+`renderWaiting` 重写座位区：
+- 抽出内部 `drawSeat(s, sx, sy, w, h, isMine)` 供两种布局共用：金框 + `theme.font.sm` + weight 700 + `C.gold` + `（我）` 后缀；`ready || isMe` 视作已准备（自己永远算准备）。
+- merge 分支：`rows = ceil(seats.length / 2)`、`rowStep = min(24, floor((128 - 22) / (rows - 1)))`，从 `listMinTop`（好友房 `y+100` / 非好友 `y+70`）垂直居中铺满两列。
+- split 分支维持 §15.1 几何（我一行 + `C.goldDim` 分隔线 + 两列 178×22）。
+
+预览新增 `12-friend-8max-waiting`（8 人坐满、走 merge 分支）。
+
+### 16.2 加注面板：默认最小 + 金额可点自定义
+
+自定义加注入口本来就有（`presetsForStreet` 末档 `{k:'custom'}` → `onPresetTap('custom')` → `openCustomRaise()` → `router.prompt`），问题是：
+
+1. `openRaise()` 初始值取区间中点（`(min+max)/2` 取整到 10 的倍数）——一开面板就是 160，抬注额要自己往回减；
+2. 「自定义」只是第 6/7 个预设小按钮，9px 字、不明显，玩家不知道能自己输。
+
+改法：
+- `openRaise()` 默认值直接取 `legal.minRaiseTo`（仍夹进 `[min,max]`）。想加更多用预设档、`±20`、或点金额。
+- 金额文本旁加 9px 小字「点数字自定义」，并在金额区（`x+66, y+8, 78×28`）加热区 `tag: 'raise:custom'` → `openCustomRaise()`；面板头右下的我的底牌不在此热区内。
+- `openCustomRaise()` 输入后按合法区间夹取并明确告知：越界 toast `超出范围，已取 N（min~max）`，正常则 `加注至 N`。原来的静默 `setRaiseTo` 夹取会让玩家以为输入没生效。
+
+### 16.3 测试与基线（0.5.3）
+
+runtime 274 → **280**：`waitSplitMyRow(9)===true`、`(2/6/8)===false`；`openRaise()` 默认等于 `minRaiseTo`；面板渲染出 `raise:custom` 热区；自定义输入越界夹到最大 + toast 前缀「超出范围」、区间内按输入值生效（用同步 thenable 桩保持断言同步，避免测试文件顶层 `await` 触发 `ERR_AMBIGUOUS_MODULE_SYNTAX`）。
+
+`npm test` 14 套件全绿：engine 372 / **runtime 280** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / card-ui 37 / 语法 75 文件 / check-minigame 18 / pack-rules 23 / cloud-migration 38。12 张预览 2x 重生成，肉眼复核 05（「点数字自定义」与加注至同行、不与预设档/底牌相交）、11（9 人分裂分行）、12（8 人并回两列）。版本号 0.5.3 三处同步（`package.json` / `pack.js` / `upload.js`）。
+

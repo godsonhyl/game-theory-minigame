@@ -634,11 +634,15 @@ function renderRaisePanel(g, hit, scene) {
     if (meHole[k] === undefined) continue;
     W.card(g, x + w - 16 - 64 + k * 34, y + 6, 30, 40, P.cardToCode(meHole[k]));
   }
-  // 标题行：加注至 + 当前金额；下面一行放最小/最大（贴左，右侧留牌位）
+  // 标题行：加注至 + 当前金额（金额本身可点，直接唤起自定义输入）；下面一行最小/最大
   W.text(g, '加注至', x + 16, y + 22, { size: theme.font.md, color: C.muted });
   W.text(g, String(scene.raiseTo), x + 76, y + 20, {
     size: theme.font.xl, weight: '700', color: C.gold
   });
+  // 点金额 = 自定义：小游戏没有输入框，金额旁给一句极短的提示，避免玩家以为只能按预设
+  W.text(g, '点数字自定义', x + 150, y + 22, { size: 9, color: C.dim });
+  hit.addHit(x + 66, y + 8, 78, 28, () => { if (scene.openCustomRaise) scene.openCustomRaise(); },
+    { tag: 'raise:custom' });
   W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + 16, y + 40, {
     size: theme.font.xs, color: C.dim
   });
@@ -684,6 +688,16 @@ function renderRaisePanel(g, hit, scene) {
   // 加注时不需要重复一遍。
 }
 
+/**
+ * 等待室是否把「我」拆成单独一行（纯规则，渲染与单测共用）。
+ * 两列布局下「我」占满一行会多出一行，所以只在总数**奇数**（其余玩家偶数个、
+ * 两列刚好排满）时才拆；总数偶数时并回网格，避免最后一行只剩半格。
+ * @param {number} total 座位总数（含我）
+ */
+function waitSplitMyRow(total) {
+  return total > 2 && total % 2 === 1;
+}
+
 function renderWaiting(g, hit, scene) {
   const positions = seatPositions(scene.seatCount);
   const x = CX - 210, y = 72, w = 420, h = 286;
@@ -727,53 +741,60 @@ function renderWaiting(g, hit, scene) {
   }
 
   const seats = (scene.waitSeats || []).filter(Boolean);
-  // 分区布局：座位 0（我）单独一行，其余玩家在所有位上对齐成两列网格。
-  // 原来「你（我）」只是两列网格的第一格，9 人桌时缩在左上角、和别人视觉同权，
-  // 第一眼找不到自己、也看不出「我」和好友的区别。
+  // 自适应分区：
+  //  - 其他玩家是**偶数**个（总数奇数，如 9 人桌）→ 我单独占一行、其余两列刚好满行；
+  //  - 其他玩家是**奇数**个（总数偶数，如 8/6/2 人桌）→ 把我并回网格，总数偶数两列不留
+  //    半行空位（原来那种「我空一行 + 第 8 个人孤零零占左半格」更难看），只把我那格描金区分。
   const mine = seats.filter(s => s.isMe)[0] || null;
   const others = seats.filter(s => !s.isMe);
-  // 其余座位：两列等宽，行距按行数压缩，保证 9 人桌 4 行也不压到下方按钮
-  const gridRows = Math.max(1, Math.ceil(others.length / 2));
+  const splitMine = !!mine && waitSplitMyRow(seats.length);
   const cellH = 22;
-  const rowStep = gridRows > 1 ? Math.min(24, Math.floor((86 - cellH) / (gridRows - 1))) : 0;
-  // 整块（我那一行 + 分隔线 + 网格）在「副标题下沿 ~ 按钮上沿」之间垂直居中：
-  // 硬编码起点会让 9 人桌的两行内容贴着顶端、下方空一大块，看着像没排完。
-  const blockH = 40 + (gridRows - 1) * rowStep + cellH;
   const listMinTop = scene.mode === 'friend' ? y + 100 : y + 70;
-  const listMaxBottom = y + 228;
-  const listTop = listMinTop + Math.max(0, Math.floor((listMaxBottom - listMinTop - blockH) / 2));
+  const listMaxBottom = y + 228;   // 按钮上沿（y+236）再留 8px
 
-  if (mine) {
-    const myOcc = mine.occupied !== undefined ? !!mine.occupied : !mine.empty;
-    const myReady = myOcc && (mine.ready || mine.isMe);
-    W.panel(g, x + 24, listTop, 372, 26, { radius: 6, fill: C.panelLight, stroke: C.gold });
-    W.text(g, `${mine.name || '你'}（我）`, x + 36, listTop + 13, {
-      size: theme.font.sm, weight: '700', color: C.gold
+  // 一格座位：空位/准备/机器人三态与「我」的金框金名，两种布局共用，保证口径一致
+  const drawSeat = (s, sx, sy, w, h, isMine) => {
+    W.panel(g, sx, sy, w, h, { radius: 6, fill: C.panelLight, stroke: isMine ? C.gold : null });
+    W.text(g, isMine ? `${s.name || '你'}（我）` : (s.name || ''), sx + 10, sy + h / 2, {
+      size: isMine ? theme.font.sm : theme.font.xs,
+      weight: isMine ? '700' : null,
+      color: isMine ? C.gold : C.text
     });
-    W.text(g, myReady ? '已准备' : (myOcc ? '等待中' : '空位'), x + 386, listTop + 13, {
-      size: theme.font.xs, color: myReady ? C.green : C.dim, align: 'right'
-    });
-    W.divider(g, x + 24, listTop + 32, 372, C.goldDim);
-  }
-
-  // 其余座位：两列等宽、行距按行数压缩，保证 9 人桌 4 行也不压到下方按钮
-  const gridTop = listTop + 40;
-  others.forEach((s, i) => {
-    const sx = x + 24 + (i % 2) * 194;
-    const sy = gridTop + Math.floor(i / 2) * rowStep;
-    W.panel(g, sx, sy, 178, cellH, { radius: 6, fill: C.panelLight });
-    W.text(g, s.name || '', sx + 10, sy + 11, { size: theme.font.xs });
-    // 兼容两种布局对象（_buildWaitSeats 带 empty、buildWaitLayout 带 occupied）：
-    // 空位显示「空位」，已占座按 ready/isBot/普通三类显示状态文案与配色。
+    // 兼容两种布局对象（_buildWaitSeats 带 empty、buildWaitLayout 带 occupied）
     const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
+    const ready = occupied && (s.ready || s.isMe);
     const statusText = !occupied ? '空位'
-      : (s.ready ? '已准备' : (s.isBot ? '机器人' : '等待中'));
-    W.text(g, statusText, sx + 168, sy + 11, {
+      : (ready ? '已准备' : (s.isBot ? '机器人' : '等待中'));
+    W.text(g, statusText, sx + w - 10, sy + h / 2, {
       size: theme.font.xs,
-      color: !occupied ? C.dim : (s.ready ? C.green : (s.isBot ? C.goldDim : C.dim)),
+      color: !occupied ? C.dim : (ready ? C.green : (s.isBot ? C.goldDim : C.dim)),
       align: 'right'
     });
-  });
+  };
+
+  if (splitMine) {
+    // 我这一行占满整宽（372），下面一条分隔线，其余两列 178 等宽
+    const gridRows = Math.max(1, Math.ceil(others.length / 2));
+    const rowStep = gridRows > 1 ? Math.min(24, Math.floor((86 - cellH) / (gridRows - 1))) : 0;
+    // 整块（我 + 分隔线 + 网格）在「副标题下沿 ~ 按钮上沿」之间垂直居中：
+    // 硬编码起点会让 9 人桌内容贴着顶端、下方空一大块，看着像没排完。
+    const blockH = 40 + (gridRows - 1) * rowStep + cellH;
+    const listTop = listMinTop + Math.max(0, Math.floor((listMaxBottom - listMinTop - blockH) / 2));
+    drawSeat(mine, x + 24, listTop, 372, 26, true);
+    W.divider(g, x + 24, listTop + 32, 372, C.goldDim);
+    others.forEach((s, i) => {
+      drawSeat(s, x + 24 + (i % 2) * 194, listTop + 40 + Math.floor(i / 2) * rowStep, 178, cellH, false);
+    });
+  } else {
+    // 并回单一网格：总数偶数，两列刚好排满；「我」在最前面那格（座位 0）
+    const rows = Math.max(1, Math.ceil(seats.length / 2));
+    const rowStep = rows > 1 ? Math.min(24, Math.floor((128 - cellH) / (rows - 1))) : 0;
+    const blockH = (rows - 1) * rowStep + cellH;
+    const listTop = listMinTop + Math.max(0, Math.floor((listMaxBottom - listMinTop - blockH) / 2));
+    seats.forEach((s, i) => {
+      drawSeat(s, x + 24 + (i % 2) * 194, listTop + Math.floor(i / 2) * rowStep, 178, cellH, !!s.isMe);
+    });
+  }
 
   if (scene.mode === 'friend') {
     W.button(g, hit, {
@@ -1195,5 +1216,5 @@ function renderCoachModal(g, hit, scene) {
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow
 };

@@ -60,7 +60,7 @@ const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
 const {
   seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
@@ -889,6 +889,29 @@ oppT.closeOppCard();
   ok(raiseErr === null, '加注面板渲染不抛错');
   const presets = input.hits.filter(h => h && h.y >= RAISE_PANEL.y - 2 && h.y + h.h <= RAISE_PANEL.y + RAISE_PANEL.h + 2);
   ok(presets.length >= 5, '加注面板按钮都落在面板框内（' + presets.length + ' 个命中区）');
+  ok(input.hits.some(h => h.tag === 'raise:custom'), '点金额区可唤起自定义加注输入');
+
+  // 20.7 默认显示最小加注 + 自定义输入（越界夹取到合法边界）
+  const raiseD = mgr.push(TableScene, { mode: 'ai', quick: true, max: 6 });
+  raiseD.startGame();
+  raiseD.openRaise();
+  const rLegal = raiseD._legal();
+  ok(raiseD.raiseTo === rLegal.minRaiseTo, '加注面板默认显示最小加注额（' + rLegal.minRaiseTo + '）');
+  const savedPrompt20 = raiseD.router.prompt;
+  const savedToast20 = raiseD.router.toast;
+  let toast20 = '';
+  raiseD.router.toast = m => { toast20 = String(m); };
+  // 同步 thenable：openCustomRaise 的 .then 立即执行，断言可保持同步
+  const syncThen = v => ({ then: fn => { fn(v); return { catch: () => {} }; } });
+  raiseD.router.prompt = () => syncThen('999999');
+  raiseD.openCustomRaise();
+  ok(raiseD.raiseTo === rLegal.maxRaiseTo && toast20.indexOf('超出范围') === 0,
+    '自定义输入越界时夹到最大并提示范围');
+  raiseD.router.prompt = () => syncThen(String(rLegal.minRaiseTo + 55));
+  raiseD.openCustomRaise();
+  ok(raiseD.raiseTo === rLegal.minRaiseTo + 55, '自定义输入在区间内按输入值生效');
+  raiseD.router.prompt = savedPrompt20;
+  raiseD.router.toast = savedToast20;
 
 /* ---------- 输出 ---------- */
 function report() {
@@ -1212,6 +1235,11 @@ pollT._pollFriend().then(async () => {
   stallT.update(0.016);
   ok(stallT.game.actionSeat !== beforeStall || !!stallT.game.result,
     '牌局停滞超 32s 时看门狗强制推进');
+
+  // 等待室「我」分区的自适应：奇数桌拆行、偶数桌并回网格（两列不留半行空位）
+  ok(waitSplitMyRow(9) === true, '等待室 9 人桌（其余 8 人偶数）：我单独占一行');
+  ok(waitSplitMyRow(2) === false && waitSplitMyRow(6) === false && waitSplitMyRow(8) === false,
+    '等待室 2/6/8 人桌（其余奇数）：并回两列网格，不留半行空位');
 
   report();
 }).catch(e => {

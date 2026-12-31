@@ -514,6 +514,16 @@ function main() {
   const s11 = makeScene(g11, { mode: 'sng', phase: 'waiting', waitSeats: wait11, sngMode: true, blindSec: 180 });
   render('11-sng-waiting', s11.scene, outDir);
 
+  // 12) 好友房 8 人坐满（偶数桌）：自适应并回两列网格，我描金但不单独占行
+  const g12 = newGame(8, { seed: 73 });
+  const wait12 = ['你', '苏晴', '陈默', '赵岩', '周叙', '林小满', '徐白', '何川']
+    .map((nm, i) => ({
+      seat: i, name: nm, isMe: i === 0, isBot: false, occupied: true, ready: i === 0 ? false : true,
+      empty: false
+    }));
+  const s12 = makeScene(g12, { mode: 'friend', phase: 'waiting', room: '547404', host: true, waitSeats: wait12 });
+  render('12-friend-8max-waiting', s12.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 
