@@ -614,6 +614,31 @@ function renderActionBar(g, hit, scene) {
   });
 }
 
+/**
+ * 加注金额与「点数字自定义」提示的横向布局（渲染与单测共用）。
+ * 提示紧跟在金额的实际绘制宽度之后，并夹在右侧底牌左沿之前，避免大金额时叠字/压牌。
+ */
+function raiseAmountLayout(g, amount, panelX) {
+  const amountX = panelX + 76;
+  const maxRight = panelX + RAISE_PANEL.w - 16 - 64 - 8; // 右侧底牌左沿再留 8px
+  const text = String(amount == null ? '' : amount);
+  const measure = (str, font) => {
+    if (!g || typeof g.measureText !== 'function') return 0;
+    if (typeof g.save === 'function') g.save();
+    g.font = font;
+    const width = g.measureText(str).width || 0;
+    if (typeof g.restore === 'function') g.restore();
+    return width;
+  };
+  const rawAmountW = measure(text, `700 ${theme.font.xl}px ${theme.font.family}`)
+    || text.length * theme.font.xl * 0.6;
+  const hintW = measure('点数字自定义', `400 9px ${theme.font.family}`) || 54;
+  const maxAmountW = Math.max(40, maxRight - 8 - hintW - amountX);
+  const amountW = Math.min(rawAmountW, maxAmountW);
+  const hintX = Math.min(amountX + amountW + 12, maxRight - hintW);
+  return { amountX, amountW, hintX, hintW, maxRight };
+}
+
 function renderRaisePanel(g, hit, scene) {
   const legal = scene._legal ? scene._legal() : scene.game.legalActions(0);
   if (!legal) return;
@@ -635,13 +660,16 @@ function renderRaisePanel(g, hit, scene) {
     W.card(g, x + w - 16 - 64 + k * 34, y + 6, 30, 40, P.cardToCode(meHole[k]));
   }
   // 标题行：加注至 + 当前金额（金额本身可点，直接唤起自定义输入）；下面一行最小/最大
+  const amt = raiseAmountLayout(g, scene.raiseTo, x);
   W.text(g, '加注至', x + 16, y + 22, { size: theme.font.md, color: C.muted });
-  W.text(g, String(scene.raiseTo), x + 76, y + 20, {
-    size: theme.font.xl, weight: '700', color: C.gold
+  W.text(g, String(scene.raiseTo), amt.amountX, y + 20, {
+    size: theme.font.xl, weight: '700', color: C.gold, maxWidth: amt.amountW
   });
-  // 点金额 = 自定义：小游戏没有输入框，金额旁给一句极短的提示，避免玩家以为只能按预设
-  W.text(g, '点数字自定义', x + 150, y + 22, { size: 9, color: C.dim });
-  hit.addHit(x + 66, y + 8, 78, 28, () => { if (scene.openCustomRaise) scene.openCustomRaise(); },
+  // 点金额 = 自定义：提示按金额实际宽度跟随，热区覆盖金额与提示，不碰右侧底牌
+  W.text(g, '点数字自定义', amt.hintX, y + 22, { size: 9, color: C.dim });
+  const customX = amt.amountX - 10;
+  hit.addHit(customX, y + 8, amt.hintX + amt.hintW + 4 - customX, 28,
+    () => { if (scene.openCustomRaise) scene.openCustomRaise(); },
     { tag: 'raise:custom' });
   W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + 16, y + 40, {
     size: theme.font.xs, color: C.dim
@@ -1216,5 +1244,5 @@ function renderCoachModal(g, hit, scene) {
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout
 };

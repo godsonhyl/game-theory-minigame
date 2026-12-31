@@ -421,7 +421,7 @@ function main() {
   playToHero(g5);
   const s5 = makeScene(g5, { mode: 'sng' });
   s5.scene.raiseOpen = true;
-  s5.scene.raiseTo = 160;
+  s5.scene.raiseTo = Number(process.env.RAISE_TO || 160);
   render('05-raise-panel', s5.scene, outDir);
 
   // 6) 局级结算卡

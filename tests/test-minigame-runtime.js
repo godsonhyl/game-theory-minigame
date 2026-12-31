@@ -60,7 +60,7 @@ const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
 const {
   seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
@@ -890,6 +890,26 @@ oppT.closeOppCard();
   const presets = input.hits.filter(h => h && h.y >= RAISE_PANEL.y - 2 && h.y + h.h <= RAISE_PANEL.y + RAISE_PANEL.h + 2);
   ok(presets.length >= 5, '加注面板按钮都落在面板框内（' + presets.length + ' 个命中区）');
   ok(input.hits.some(h => h.tag === 'raise:custom'), '点金额区可唤起自定义加注输入');
+
+  // 20.6b 自定义提示按金额实际宽度定位，且不侵入面板右侧底牌
+  const panelX = 926 / 2 - RAISE_PANEL.w / 2;
+  const cardLeft = panelX + RAISE_PANEL.w - 16 - 64;
+  const laySmall = raiseAmountLayout(ctxStub, 40, panelX);
+  const layMid = raiseAmountLayout(ctxStub, 123456, panelX);
+  const layHuge = raiseAmountLayout(ctxStub, '9999999999999999', panelX);
+  ok(layMid.hintX > laySmall.hintX, '金额变宽时「点数字自定义」提示随之右移');
+  ok(layHuge.hintX + layHuge.hintW <= layHuge.maxRight,
+    '超大金额时提示仍停在右侧底牌左沿之前');
+  const customHit0 = input.hits.filter(h => h && h.tag === 'raise:custom')[0];
+  ok(customHit0 && customHit0.x + customHit0.w <= cardLeft,
+    '自定义点按热区不侵入右侧底牌区');
+  // 大金额真渲染一帧：提示与热区都跟着右移且不越界
+  raiseT.raiseTo = 12345678;
+  mgr.step(0.016);
+  const bigCustom = input.hits.filter(h => h && h.tag === 'raise:custom')[0];
+  ok(bigCustom && bigCustom.x + bigCustom.w > customHit0.x + customHit0.w
+    && bigCustom.x + bigCustom.w <= cardLeft,
+    '大金额下自定义热区右移且仍不碰底牌');
 
   // 20.7 默认显示最小加注 + 自定义输入（越界夹取到合法边界）
   const raiseD = mgr.push(TableScene, { mode: 'ai', quick: true, max: 6 });
