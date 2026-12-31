@@ -58,7 +58,7 @@ global.wx = {
 const { GameCanvas } = require('../src/runtime/canvas');
 const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
-const { seatPositions, seatBoxes, SEAT, BOARD } = require('../src/ui/table-render');
+const { seatPositions, seatBoxes, actionTags, SEAT, BOARD } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
 const { ProfileScene } = require('../src/scenes/profile');
@@ -100,6 +100,19 @@ for (let n = 2; n <= 9; n++) {
 }
 ok(SEAT.oppCardH - SEAT.cardTuck > 0, '对手底牌在面板上方露出可见高度');
 ok(BOARD.w / BOARD.h > 0.6 && BOARD.w >= 50, '公共牌尺寸足够读牌（' + BOARD.w + '×' + BOARD.h + '）');
+
+/* ---------- 2b) 动作标签从引擎日志反推（房主端与镜像端共用同一来源） ---------- */
+const gTag = P.createGame({
+  players: [{ name: '甲', stack: 1000 }, { name: '乙', stack: 1000 }, { name: '丙', stack: 1000 }],
+  sb: 10, bb: 20, dealerSeat: 0, seed: 11
+});
+gTag.startHand();
+const foldSeat = gTag.actionSeat;
+gTag.act(foldSeat, 'fold');
+ok(actionTags(gTag)[foldSeat] === '弃牌', '动作标签：从日志解析出弃牌');
+ok(Object.keys(actionTags(gTag)).length === 1, '动作标签只记本手已动作的座位（盲注不算动作）');
+gTag.startHand();
+ok(Object.keys(actionTags(gTag)).length === 0, '换手后动作标签清空，不残留上一手');
 
 /* ---------- 3) 场景栈与绘制 ---------- */
 mgr.reLaunch(HomeScene);

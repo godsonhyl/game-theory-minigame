@@ -149,6 +149,7 @@ function renderGame(g, hit, scene) {
 
   // ── 座位：对手牌悬浮在面板上方，我的牌在面板内右侧 ──
   const betChips = [];
+  const tags = actionTags(game);
   game.players.forEach((p, i) => {
     const pos = positions[i] || positions[0];
     const isMe = i === 0;
@@ -251,9 +252,21 @@ function renderGame(g, hit, scene) {
         betChips.push({ cx: bx, y: by, amount: p.bet });
       }
     }
-    // 弃牌：面板压暗 + 左下角一个小标签（不再另画动作胶囊，避免叠字）
-    if (p.folded) {
-      W.text(g, '弃牌', x + 6, y + h - 10, { size: 9, color: C.dim });
+    // ── 动作标签：本手最后动作（下注/加注/跟注/过牌/全下/弃牌）挂在面板外侧 ──
+    // 行动中的座位靠金框 + 倒计时，不再重复挂标签
+    const sceneTag = scene.lastAction && scene.lastAction[p.seat];
+    const label = tags[p.seat] || (sceneTag && sceneTag !== '行动中' ? sceneTag : '') ||
+      (p.folded ? '弃牌' : '');
+    if (label && !active) {
+      const lw = Math.max(30, nameWidth(g, label, theme.font.xs, 84) + 14);
+      // 挂在「远离桌心」那一侧：左半区往右、右半区往左，都不会顶到屏幕边也不会压到自己的底牌
+      const lx = isMe ? x - 8 - lw
+        : (pos.x > CX + 40 ? x - 8 - lw : x + w + 4);
+      const ly = pos.y - 16;
+      W.roundRect(g, lx, ly, lw, 17, 8, 'rgba(10,24,19,0.94)', actionColor(label), 1);
+      W.text(g, label, lx + lw / 2, ly + 9, {
+        size: theme.font.xs, weight: '600', color: actionColor(label), align: 'center'
+      });
     }
     // 倒计时：贴在面板右侧外面，不压牌也不压名字
     if (active && scene.tickLeft > 0 && !isMe) {
@@ -637,6 +650,39 @@ function tableSubtitle(scene) {
 }
 
 /** 把胶囊按圆心摆放（底池、下注额这类需要居中的标签） */
+/**
+ * 从引擎日志反推「本手每个座位最后一次动作」。
+ * 引擎日志只有文本（`座位2 张三 加注 至 160`），没有结构化字段，所以按文案解析；
+ * 好处是房主端和好友镜像端都能拿到（snapshot 带 log），不依赖各自维护的 UI 状态。
+ * 只扫本手（`—— 第 N 手` 之后），避免上一手的动作残留成幽灵标签。
+ */
+function actionTags(game) {
+  const out = {};
+  const log = (game && game.log) || [];
+  let start = 0;
+  const marker = '第 ' + (game && game.handNo) + ' 手';
+  for (let i = log.length - 1; i >= 0; i--) {
+    if (String(log[i].text).indexOf(marker) >= 0) { start = i; break; }
+  }
+  const re = /^座位(\d+)\s+\S+\s+(弃牌|过牌|跟注|全下|下注|加注)/;
+  for (let i = start; i < log.length; i++) {
+    const m = re.exec(String(log[i].text || ''));
+    if (m) out[Number(m[1])] = m[2];
+  }
+  return out;
+}
+
+const ACTION_TONE = {
+  '弃牌': 'dim', '过牌': 'muted', '跟注': 'blue',
+  '下注': 'gold', '加注': 'gold', '全下': 'orange'
+};
+
+function actionColor(label) {
+  const C = theme.color;
+  return { dim: C.dim, muted: C.muted, blue: C.blue, gold: C.gold, orange: C.orange }[ACTION_TONE[label]] || C.muted;
+}
+
+/** 下注胶囊：cx 为水平中心、y 为顶边的圆角牌 */
 function chipAt(g, cx, y, str, o) {
   const opt = o || {};
   g.save();
@@ -805,4 +851,4 @@ function renderCoachModal(g, hit, scene) {
   });
 }
 
-module.exports = { renderTable, seatPositions, seatBoxes, levelName, livePotLayers, SEAT, BOARD };
+module.exports = { renderTable, seatPositions, seatBoxes, levelName, livePotLayers, actionTags, SEAT, BOARD };
