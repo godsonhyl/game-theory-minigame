@@ -55,18 +55,46 @@ function seatPositions(total) {
   return out;
 }
 
+/** 牌桌椭圆（只看横向可用宽度就够了：标签/注码都按「这一行的桌面边界」让位）。 */
+const FELT = { rx: 372, ry: 168 };
+
+/** 该行桌面（椭圆）左右可用边界，留 4px 内缩 */
+function feltBand(y) {
+  const t = Math.max(0, 1 - Math.pow((y - CY) / FELT.ry, 2));
+  const half = FELT.rx * Math.sqrt(t);
+  return { left: CX - half + 4, right: CX + half - 4 };
+}
+
 /**
- * 动作标签（跟注/加注/弃牌…）的挂位：一律挂在「远离桌心」那一侧——右半区挂面板右侧、
- * 左半区（含我的座位）挂面板左侧，并夹在可视区内。注码胶囊走「座位→桌心」径向，
- * 两者的着力方向相反，标签就不会再被注码压住（2026-12-31 真机截图问题）。
+ * 动作标签（跟注/加注/弃牌…）的挂位。三种候选按优先级挑第一个不越界的：
+ *   1) 面板外侧同一行——右半区挂面板右、左半区（含我）挂面板左，和走径向的注码分处两侧；
+ *   2) 面板下沿居中（跨底边 8px）——侧面中间那两个座位外侧已经没有桌面了（面板本身贴着桌沿），
+ *      挂到桌外会像漂浮的贴纸，改成压在面板底边上、落在桌面上；
+ *   3) 面板上沿居中——极少数情况（下沿正中撞公共牌列）兜底。
  * 抽成纯函数是为了让 tests 能直接断言几何，而不是靠人眼看截图。
  */
-function actionPillX(pos, isMe, lw) {
-  const outwardRight = !isMe && pos.x > CX + 20;
-  const x = pos.x - (isMe ? SEAT.meW : SEAT.oppW) / 2;
+function actionPillRect(pos, isMe, lw) {
   const w = isMe ? SEAT.meW : SEAT.oppW;
-  const raw = outwardRight ? x + w + 6 : x - 6 - lw;
-  return Math.max(6, Math.min(theme.DESIGN_W - lw - 6, raw));
+  const h = isMe ? SEAT.meH : SEAT.oppH;
+  const ph = 17;
+  const x = pos.x - w / 2;
+  // 标签实际占 pos.y-16..pos.y+1，取它自己的中线所在行的桌面宽度（比座位锚点那行更窄）
+  const band = feltBand(pos.y - 7);
+  const outwardRight = !isMe && pos.x > CX + 20;
+  // 1) 外侧同一行；横向富余不够时先夹进桌面边界（最多贴面板边 14px，看着像挂在面板上）
+  const lx1 = outwardRight ? x + w + 6 : x - 6 - lw;
+  const bc = Math.max(band.left, Math.min(band.right - lw, lx1));
+  const overlapPanel = outwardRight ? (x + w) - bc : (bc + lw) - x;
+  if (overlapPanel <= 14) return { x: bc, y: pos.y - 16, w: lw, h: ph };
+  // 2) 面板下沿居中（面板整个贴着桌沿的侧面座位走这条）
+  const cx2 = Math.max(6, Math.min(theme.DESIGN_W - lw - 6, pos.x - lw / 2));
+  const ly2 = pos.y + h / 2 - 8;
+  const boardL = CX - 148, boardR = CX + 148;
+  const hitsBoard = cx2 + lw > boardL && cx2 < boardR &&
+    ly2 < BOARD.y + BOARD.h + 16 && ly2 + ph > BOARD.y - 10;
+  if (!hitsBoard && ly2 + ph <= 374) return { x: cx2, y: ly2, w: lw, h: ph };
+  // 3) 面板上沿居中
+  return { x: cx2, y: pos.y - h / 2 - ph + 8, w: lw, h: ph };
 }
 
 /** 加注面板外框（渲染与测试共用）：压在底池/公共牌之下、行动栏之上。 */
@@ -274,6 +302,16 @@ function renderGame(g, hit, scene) {
       });
     }
 
+    // ── 动作标签：本手最后动作（下注/加注/跟注/过牌/全下/弃牌）挂在面板外侧 ──
+    // 行动中的座位靠金框 + 倒计时，不再重复挂标签。这里先算出挂位，注码要让着它。
+    const sceneTag = scene.lastAction && scene.lastAction[p.seat];
+    const label = (tags[p.seat] && tags[p.seat].label) ||
+      (sceneTag && sceneTag !== '行动中' ? sceneTag : '') ||
+      (p.folded ? '弃牌' : '');
+    const showLabel = !!label && !active;
+    const lw = showLabel ? Math.max(30, nameWidth(g, label, theme.font.xs, 84) + 14) : 0;
+    const pillRect = showLabel ? actionPillRect(pos, isMe, lw) : null;
+
     // 下注胶囊：收集起来等所有座位画完再统一画，避免被隔壁座位的底牌压住。
     // 位置不能简单放在面板正下方——斜向座位环里，正下方正好是内侧邻座悬浮底牌的地盘；
     // 改成沿「座位→桌心」方向前推，让注码落在自己的牌和底池之间（牌桌语义也更对）。
@@ -286,27 +324,29 @@ function renderGame(g, hit, scene) {
         const dl = Math.hypot(dx, dy) || 1;
         let bx = pos.x + (dx / dl) * (w / 2 + 18);
         let by = pos.y + (dy / dl) * (h / 2 + 14);
-        // 公共牌/底池区域留白：上方座位贴到公共牌上沿，下方座位让到底池之下
-        if (bx > CX - 150 && bx < CX + 150) {
-          if (pos.y < CY && by + 18 > BOARD.y - 4) by = BOARD.y - 6 - 18;
-          else if (pos.y >= CY && by < BOARD.y + BOARD.h + 26) by = BOARD.y + BOARD.h + 30;
+        // 公共牌 + 底池当成一整块受保护区：胶囊露一点边都算撞上。
+        const CW = 17, CH = 9;
+        const boardL = CX - 148 - 6, boardR = CX + 148 + 6;
+        const boardT = BOARD.y - 8, boardB = BOARD.y + BOARD.h + 22;
+        const inBoard = (cx, cy) => cx + CW > boardL && cx - CW < boardR && cy + CH > boardT && cy - CH < boardB;
+        if (inBoard(bx, by)) {
+          // 先试「压在面板下沿、往桌心那侧偏 30」：斜向座位（9 人桌左上/右上）面板与牌列之间
+          // 只剩 20px，径向再怎么推都会压牌角或盖住 SB/BB 圆钮，只能借面板下沿的空白。
+          // 顶端正中的座位面板离公共牌只有 20px，这一招也塞不下，退到面板侧边、躲开标签。
+          let c1x = pos.x + (dx >= 0 ? 30 : -30);
+          let c1y = pos.y + h / 2 + 12;
+          if (inBoard(c1x, c1y)) {
+            const rightFree = !pillRect || pillRect.x + pillRect.w <= pos.x;
+            c1x = rightFree ? pos.x + w / 2 + 4 + 16 : pos.x - w / 2 - 4 - 16;
+            c1y = pos.y;
+          }
+          bx = c1x; by = c1y;
         }
         betChips.push({ cx: bx, y: by, amount: p.bet });
       }
     }
-    // ── 动作标签：本手最后动作（下注/加注/跟注/过牌/全下/弃牌）挂在面板外侧 ──
-    // 行动中的座位靠金框 + 倒计时，不再重复挂标签
-    const sceneTag = scene.lastAction && scene.lastAction[p.seat];
-    const label = (tags[p.seat] && tags[p.seat].label) ||
-      (sceneTag && sceneTag !== '行动中' ? sceneTag : '') ||
-      (p.folded ? '弃牌' : '');
-    if (label && !active) {
-      const lw = Math.max(30, nameWidth(g, label, theme.font.xs, 84) + 14);
-      // 挂在「远离桌心」那一侧：右半区挂面板右侧、左半区（含我）挂面板左侧。
-      // 注码胶囊走「座位→桌心」径向，两者因此分处面板两侧，不再互相压字
-      // （旧写法两侧都往桌心挂，胶囊会盖住「跟注/加注」标签的一半）。
-      const lx = actionPillX(pos, isMe, lw);
-      const ly = pos.y - 16;
+    if (showLabel) {
+      const lx = pillRect.x, ly = pillRect.y;
       const tone = actionColor(label);
       // 刚发生的动作闪一下：外扩光环 + 前 0.3 相位反色填充，1.4s 内收干净
       const k = flashPhase(tags[p.seat] && tags[p.seat].at);
@@ -325,14 +365,11 @@ function renderGame(g, hit, scene) {
         size: theme.font.xs, weight: '600', color: hot ? '#101d18' : tone, align: 'center'
       });
     }
-    // 倒计时：贴在面板右侧外面，不压牌也不压名字
+    // 倒计时：与动作标签同一套挂位（行动中的座位本来没有标签，同一格不撞）
     if (active && scene.tickLeft > 0 && !isMe) {
       const tw = 28;
-      // 倒计时也挂「远离桌心」那一侧：与动作标签同一列（行动中的座位本来没有标签，不撞），
-      // 空出来的内侧位置留给注码胶囊——否则大盲刚投注、又轮到他人行动时，
-      // 「12s」会被「20」注码整个盖掉（2026-12-31 真机截图）。
-      const txx = actionPillX(pos, isMe, tw);
-      W.pill(g, scene.tickLeft + 's', txx, pos.y - 9, {
+      const tr = actionPillRect(pos, isMe, tw);
+      W.pill(g, scene.tickLeft + 's', tr.x, tr.y + 1, {
         size: 10, h: 18, w: tw,
         color: scene.tickLeft <= 5 ? C.red : C.gold,
         bg: 'rgba(10,24,19,0.94)',
@@ -1087,5 +1124,5 @@ function renderCoachModal(g, hit, scene) {
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillX, RAISE_PANEL
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL
 };

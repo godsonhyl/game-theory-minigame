@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.2.0',
-  desc: '牌桌视觉重设计 + 动作高亮 + 自适应好友房轮询 + 对手读数/高光/设置面板',
+  version: '0.3.0',
+  desc: '动作标签/倒计时桌面边界约束 + 注码避让公共牌 + 好友房默认空房 + 等待室自适应布局',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

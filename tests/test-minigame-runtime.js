@@ -60,7 +60,7 @@ const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
 const {
   seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout, actionPillX, RAISE_PANEL
+  oppCardLayout, actionPillRect, feltBand, RAISE_PANEL
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
@@ -814,39 +814,61 @@ oppT.closeOppCard();
   const oppTags = input.hits.filter(h => h && typeof h.tag === 'string' && h.tag.indexOf('opp:') === 0);
   ok(oppTags.length === 2, '只有 2 个在座对手挂长按读数（空位不挂，实际 ' + oppTags.length + '）');
 
-  /* ---------- 20) 布局回归：标签挂外侧、加注面板不遮牌面 ---------- */
-  // 20.1 8 人桌：动作标签矩形与注码胶囊不重叠（本轮真机报障「加注被遮盖」的成因）
-  const pts8 = seatPositions(8);
-  let clashSeat = '';
-  pts8.forEach((pos, seat) => {
-    if (seat === 0) return;
-    const lw = 46, lh = 17;
-    const lx = actionPillX(pos, false, lw);
-    const ly = pos.y - 16;
-    // 复刻渲染层的注码位置（径向朝桌心 + 公共牌留白）
+  /* ---------- 20) 布局回归：标签不越桌面/不压注码、加注面板不遮牌面 ---------- */
+  // 复刻渲染层的注码位置（径向朝桌心；撞公共牌+底池则先压面板下沿，塞不下再退到面板侧边）
+  function chipBox(pos, pill) {
     const dx = 463 - pos.x, dy = 222 - pos.y, dl = Math.hypot(dx, dy) || 1;
     let bx = pos.x + (dx / dl) * (SEAT.oppW / 2 + 18);
     let by = pos.y + (dy / dl) * (SEAT.oppH / 2 + 14);
-    if (bx > 463 - 150 && bx < 463 + 150) {
-      if (pos.y < 222 && by + 18 > BOARD.y - 4) by = BOARD.y - 24;
-      else if (pos.y >= 222 && by < BOARD.y + BOARD.h + 26) by = BOARD.y + BOARD.h + 30;
+    const boardL = 463 - 148 - 6, boardR = 463 + 148 + 6;
+    const boardT = BOARD.y - 8, boardB = BOARD.y + BOARD.h + 22;
+    const inBoard = (cx, cy) => cx + 17 > boardL && cx - 17 < boardR &&
+      cy + 9 > boardT && cy - 9 < boardB;
+    if (inBoard(bx, by)) {
+      bx = pos.x + (dx >= 0 ? 30 : -30);
+      by = pos.y + SEAT.oppH / 2 + 12;
+      if (inBoard(bx, by)) {
+        const rightFree = !pill || pill.x + pill.w <= pos.x;
+        bx = rightFree ? pos.x + SEAT.oppW / 2 + 4 + 16 : pos.x - SEAT.oppW / 2 - 4 - 16;
+        by = pos.y;
+      }
     }
-    // 胶囊按「20」两字符估计 ≈ 32×18
-    const cw = 32, ch = 18;
-    const overlap = !(lx + lw <= bx - cw / 2 || bx + cw / 2 <= lx ||
-      ly + lh <= by - ch / 2 || by + ch / 2 <= ly);
-    if (overlap) clashSeat += '座位' + seat + ' ';
-  });
-  ok(!clashSeat, '8 人桌动作标签与注码胶囊不重叠' + (clashSeat ? '（冲突：' + clashSeat + '）' : ''));
-  // 20.2 标签挂位都在屏内
-  const pillOut = pts8.filter((pos, seat) => {
-    const lx = actionPillX(pos, seat === 0, 46);
-    return lx < 6 || lx + 46 > 926 - 6;
-  });
-  ok(!pillOut.length, '8 人桌动作标签全部落在可视区内');
-  // 20.3 我自己的标签在面板左侧，不与我的底牌（面板右内）抢位置
-  const mePillX = actionPillX(pts8[0], true, 46);
-  ok(mePillX + 46 <= 463 - SEAT.meW / 2, '我的动作标签挂在自己面板左侧（不压底牌）');
+    return { x: bx - 16, y: by - 9, w: 32, h: 18 };
+  }
+  // 20.1 2~9 人桌全量扫一遍：动作标签不压注码、不压公共牌/底池、不出屏、不出桌面
+  let clashMsg = '';
+  for (let n = 2; n <= 9; n++) {
+    const pts = seatPositions(n);
+    pts.forEach((pos, seat) => {
+      const lw = 46, lh = 17;
+      const pr = actionPillRect(pos, seat === 0, lw);
+      const cb = chipBox(pos, pr);
+      const overlap = !(pr.x + pr.w <= cb.x || cb.x + cb.w <= pr.x ||
+        pr.y + pr.h <= cb.y || cb.y + cb.h <= pr.y);
+      if (overlap && seat !== 0) clashMsg += n + '人桌座位' + seat + '压注码 ';
+      if (pr.x < 6 || pr.x + pr.w > 926 - 6 || pr.y < 46 || pr.y + pr.h > 374) {
+        clashMsg += n + '人桌座位' + seat + '出屏 ';
+      }
+      // 标签不该压在公共牌/底池那一块上
+      const onBoard = pr.x + pr.w > 463 - 148 && pr.x < 463 + 148 &&
+        pr.y + pr.h > BOARD.y - 10 && pr.y < BOARD.y + BOARD.h + 16;
+      if (onBoard) clashMsg += n + '人桌座位' + seat + '压公共牌 ';
+      // 标签必须落在这一行的桌面（椭圆）里，不能飘到桌外
+      const band = feltBand(pr.y + lh / 2);
+      if (pr.x < band.left - 1 || pr.x + pr.w > band.right + 1) {
+        clashMsg += n + '人桌座位' + seat + '飘到桌外 ';
+      }
+      // 注码也不该压公共牌
+      const chipOnBoard = cb.x + cb.w > 463 - 148 && cb.x < 463 + 148 &&
+        cb.y + cb.h > BOARD.y && cb.y < BOARD.y + BOARD.h;
+      if (chipOnBoard) clashMsg += n + '人桌座位' + seat + '注码压公共牌 ';
+    });
+  }
+  ok(!clashMsg, '2~9 人桌动作标签/注码：不压彼此/不压公共牌、不出屏、不飘出桌面' +
+    (clashMsg ? '（' + clashMsg.trim() + '）' : ''));
+  // 20.2 我自己的标签仍在自己面板左侧（不压底牌）
+  const mePill = actionPillRect(seatPositions(8)[0], true, 46);
+  ok(mePill.x + mePill.w <= 463 - SEAT.meW / 2, '我的动作标签挂在自己面板左侧（不压底牌）');
   // 20.4 加注面板：不遮公共牌/底池，也不压行动栏
   ok(RAISE_PANEL.y > BOARD.y + BOARD.h, '加注面板上沿在公共牌下沿之下（公共牌仍可见）');
   ok(RAISE_PANEL.y > 232 + 9, '加注面板上沿在底池胶囊之下（底池仍可见）');
