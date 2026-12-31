@@ -39,6 +39,9 @@
 7. **好友端也是可操作端**：`remoteMode` 只表示"非权威端"，不等于"只读"。镜像端轮到自己时照常渲染行动栏，动作经 `roomSync.pushAction` 上行、由房主 `_act` 应用；上行期间 `pendingAct` 锁按钮（房主消化或 6s 超时解锁），避免重复提交。房主广播的 state 里带 `legal`（当前行动者合法性），镜像端经 `loadSnapshot` 存到 `game.remoteLegal`，`TableScene._legal()` 优先用它——镜像自己算不出"短全下封锁加注权"这类细节。
 8. **设置五项必须走 `settings.js`**：`fourColor / sound / vibrate / animation / aiUnlimited`，UI 入口是 `src/ui/settings-sheet.js`（牌桌顶栏「设置」与首页「牌桌设置」共用）。音效开关由 `sfx.play()` 统一读取，不要在调用点各自判断；历史遗留的 `soundOn` 键已废弃。
 9. **教学层只服务练习模式**：教练建议（`P.advise(..., { practiceMode: true })` + `advisor`）在 `mode !== 'ai'` 或 `remoteMode` 时一律返回 null，与引擎侧 `practiceMode` 闸门构成双保险；对手读数卡吃 `logic/utils/opponent-stats.js`（本桌滚动统计，VPIP 一手只计一次、盲注与过牌不计），好友房同样可用（只是给的是真人数据）。长按判定在 `InputManager.onTouchEnd` 里按按住时长完成，没有定时器。
+10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-render.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
+11. **配色与牌面样式只在 `src/runtime/theme.js` + `widgets.card()`**：新增颜色先看 `theme.color` 有没有现成键，不要在渲染代码里写死十六进制；`card()` 的 `opt.tuck` 用于「牌底会被面板压住」的场景（跳过右下角花色，避免露出半个字）。
+12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 6 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡）到 `docs/ui-preview/`。
 
 ## 常用命令
 
@@ -46,6 +49,7 @@
 npm test                 # 11 个套件全跑（引擎/小游戏运行时/房卡/云规范/好友房同步/SDK/存储/语法/架构/打包/迁移）
 npm run test:engine      # 372 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
+npm run preview:table    # 渲染 6 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
 npm run pack             # 生成 dist/game-theory-minigame-0.1.0.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
