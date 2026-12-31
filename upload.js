@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.3.0',
-  desc: '动作标签/倒计时桌面边界约束 + 注码避让公共牌 + 好友房默认空房 + 等待室自适应布局',
+  version: '0.5.0',
+  desc: '牌面矢量花色重设计 + 微信昵称机会读取/手填入口 + 房间解散删除 + 好友房 SNG 赛制与涨盲',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };
