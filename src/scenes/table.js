@@ -56,7 +56,8 @@ class TableScene extends Scene {
     this.myRoomSeat = 0;
     this.roomOwnerUid = '';
     this.waitSeats = [];
-    this.bots = this.seatCount - 1;
+    // 好友房默认空房（只坐我），AI 桌/SNG 默认满员。空位靠 sittingOut 表示，见 _activeSeats。
+    this.bots = this.mode === 'friend' ? 0 : this.seatCount - 1;
     this.raiseOpen = false;
     this.raiseTo = 0;
     this.dealAnim = 0;
@@ -234,11 +235,34 @@ class TableScene extends Scene {
       players, sb: this.sb, bb: this.bb, dealerSeat: 0,
       seed: 'mg-' + Date.now() + '-' + Math.floor(Math.random() * 1e9)
     });
+    // 好友房空座：座位照样建出来（本地座位号必须等于房间座位号，loadSnapshot 靠它对齐），
+    // 但不在座的人一律 sittingOut —— 引擎跳过其盲注/行动，渲染层画「空位」。
+    if (this.mode === 'friend') {
+      const active = o.activeSeats || this._activeSeats(humanSeats);
+      g.players.forEach(p => {
+        // 续局（断线恢复）时，上一局有过筹码的座位照旧在座，不因默认 bots=0 变空位
+        const base = prevOf(p.seat);
+        const revived = !!(base && base.stack != null && base.stack > 0);
+        if (!active[p.seat] && !revived) p.sittingOut = true;
+      });
+    }
     // 恢复时续上手数（只影响显示与复盘编号，引擎内部按 startHand 自增）
     if (o.handNo != null) g.handNo = o.handNo;
     // 换桌/重开时重置本桌读数（座位维度统计）
     this.stats = opponentStats.createBook(g.players.map(p => p.seat));
     return g;
+  }
+
+  /**
+   * 好友房「在座」座位表：我 + 真人座位 + 房主加进来的机器人（占座位 1..bots）。
+   * 空房默认 bots=0，所以只有真正入座的人参与发牌。
+   */
+  _activeSeats(humanSeats) {
+    const out = { 0: true };
+    const hs = humanSeats || {};
+    Object.keys(hs).forEach(k => { if (hs[k] && Number(k) < this.seatCount) out[Number(k)] = true; });
+    for (let i = 1; i <= this.bots && i < this.seatCount; i++) out[i] = true;
+    return out;
   }
 
   /** 好友房：查房 → 入座 → 判定权威端/镜像端 */
@@ -252,7 +276,8 @@ class TableScene extends Scene {
       }
       this.roomOwnerUid = room.owner_id || '';
       this.seatCount = room.max_players || this.seatCount;
-      this.bots = this.seatCount - 1;
+      // 空房默认：进好友房不预填机器人，等房主在等待室自己加（或真人入座）
+      this.bots = 0;
       // 房主权威 = poker_rooms.owner_id；建房/「我的房间」入口会带 host=true，
       // 若运行时能取到当前 uid 则以 owner_id 精确比对为准。
       let uid = '';
@@ -503,6 +528,7 @@ class TableScene extends Scene {
     if (!this.game) {
       this.game = this._buildGame({ humanSeats, names });
     } else {
+      const active = this._activeSeats(humanSeats);
       this.game.players.forEach(p => {
         const human = !!humanSeats[p.seat];
         if (p.isHuman !== human) {
@@ -510,6 +536,12 @@ class TableScene extends Scene {
           if (human) p.style = { aggro: 0.4, tight: 0.4 };
         }
         if (human && names[p.seat]) p.name = names[p.seat];
+        // 空位同步：真人走了 / 房主撤掉机器人 → 重新置 sittingOut（下一手起不发牌）；
+        // 我自己的 sittingOut 由站起/坐下控制，这里不碰。
+        if (p.seat !== 0) {
+          const want = !active[p.seat];
+          if (p.sittingOut !== want) p.sittingOut = want;
+        }
       });
     }
 

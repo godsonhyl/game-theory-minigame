@@ -59,7 +59,8 @@ const { GameCanvas } = require('../src/runtime/canvas');
 const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
 const {
-  seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD
+  seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
+  oppCardLayout, actionPillX, RAISE_PANEL
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
@@ -641,7 +642,6 @@ leaveT.mode = 'ai';
 
 /* ---------- 15) SNG 终局名次 / 高光幂等 / 禁补码禁站起 / 读数卡布局 ---------- */
 const sngStore = require('../logic/utils/sng-store');
-const { oppCardLayout } = require('../src/ui/table-render');
 
 // 15.1 SNG 终局（我输光）：先补记终局手输光者名次，唯一幸存者拿第 1，我不误播夺冠高光
 hlStore.clear();
@@ -761,6 +761,110 @@ oppT.game.events = [{ type: 'action', street: 'preflop', seat: 1, action: 'call'
 oppT.showOpponentCard(1);
 ok(oppT.oppCard.oppStats === null, '无 hand_start 事件时本手统计为 null（渲染层跳过）');
 oppT.closeOppCard();
+
+  /* ---------- 19) 好友房默认空房 ---------- */
+  // 对照组：AI 桌仍默认满员机器人
+  const aiCmp = mgr.push(TableScene, { mode: 'ai', quick: true, max: 8 });
+  ok(aiCmp.bots === aiCmp.seatCount - 1, '对照组：AI 桌默认预填满机器人（' + aiCmp.bots + '）');
+  // 好友房构造：拦掉 _enterFriend 的网络分支，只验本地模型（bots 默认值 + 等待室布局）
+  const proto = TableScene.prototype;
+  const realEnter = proto._enterFriend;
+  proto._enterFriend = function () { this._buildWaitSeats(); };
+  const fT = mgr.push(TableScene, { mode: 'friend', room: '547404', max: 8 });
+  proto._enterFriend = realEnter;
+  ok(fT.bots === 0, '好友房构造默认 bots=0（空房，不再默认把电脑玩家加满）');
+  fT.host = true;              // 房主态（_enterFriend 被拦掉，host 只能手动置）
+  fT._buildWaitSeats();
+  ok(fT.waitSeats.filter(s => s.occupied).length === 1, '等待室只有我在座，其余座位都是空位');
+  ok(fT.waitSeats.slice(1).every(s => s.empty && !s.occupied && !s.isBot), '等待室空位不显示机器人');
+  // 开局闸门：单人点开始被拦下
+  let toast19 = '';
+  const realToast19 = fT.router.toast;
+  fT.router.toast = m => { toast19 = String(m); };
+  fT.startFriendGame();
+  fT.router.toast = realToast19;
+  ok(toast19.indexOf('至少 2 人') >= 0 && fT.phase === 'waiting', '房主单人点「开始牌局」被拦下并提示');
+  // 牌局构造：座位照建 8 个（本地座位号必须等于房间座位号），但空位 sittingOut
+  const gOne = fT._buildGame({ humanSeats: { 0: true } });
+  ok(gOne.players.length === 8, '好友房仍按 8 个座位建玩家（座位号与房间对齐）');
+  ok(gOne.players.filter(p => !p.sittingOut).map(p => p.seat).join(',') === '0',
+    '空房开局只有 0 号位在座');
+  fT.bots = 1;
+  const gMix = fT._buildGame({ humanSeats: { 0: true, 3: true } });
+  ok(gMix.players.filter(p => !p.sittingOut).map(p => p.seat).join(',') === '0,1,3',
+    '在座 = 我 + 机器人 1 + 真人 3（' +
+    gMix.players.filter(p => !p.sittingOut).map(p => p.seat).join(',') + '）');
+  ok(gMix.players.filter(p => p.sittingOut).length === 5, '其余 5 个座位 sittingOut（空位）');
+  // 引擎确实跳过空位：不发牌、不进行动顺序
+  gMix.startHand();
+  ok(gMix.players.filter(p => p.sittingOut).every(p => p.hole.length === 0), '空位不发牌');
+  ok(gMix.actionSeat === 0 || gMix.actionSeat === 1 || gMix.actionSeat === 3,
+    '首个行动座位落在在座座位（actionSeat=' + gMix.actionSeat + '）');
+  gMix.act(gMix.actionSeat, 'call');
+  ok(gMix.events.filter(e => e.type === 'action').every(e => e.seat === 0 || e.seat === 1 || e.seat === 3),
+    '空位的座位号不会出现在行动序列里');
+  // 空位渲染：只画「空位」槽，不挂长按读数
+  fT.host = true;
+  fT.phase = 'playing';
+  fT.game = gMix;
+  fT.lastAction = {};
+  let benchErr = null;
+  try { mgr.step(0.016); } catch (e) { benchErr = e; }
+  ok(benchErr === null, '空位牌桌渲染不抛错');
+  const oppTags = input.hits.filter(h => h && typeof h.tag === 'string' && h.tag.indexOf('opp:') === 0);
+  ok(oppTags.length === 2, '只有 2 个在座对手挂长按读数（空位不挂，实际 ' + oppTags.length + '）');
+
+  /* ---------- 20) 布局回归：标签挂外侧、加注面板不遮牌面 ---------- */
+  // 20.1 8 人桌：动作标签矩形与注码胶囊不重叠（本轮真机报障「加注被遮盖」的成因）
+  const pts8 = seatPositions(8);
+  let clashSeat = '';
+  pts8.forEach((pos, seat) => {
+    if (seat === 0) return;
+    const lw = 46, lh = 17;
+    const lx = actionPillX(pos, false, lw);
+    const ly = pos.y - 16;
+    // 复刻渲染层的注码位置（径向朝桌心 + 公共牌留白）
+    const dx = 463 - pos.x, dy = 222 - pos.y, dl = Math.hypot(dx, dy) || 1;
+    let bx = pos.x + (dx / dl) * (SEAT.oppW / 2 + 18);
+    let by = pos.y + (dy / dl) * (SEAT.oppH / 2 + 14);
+    if (bx > 463 - 150 && bx < 463 + 150) {
+      if (pos.y < 222 && by + 18 > BOARD.y - 4) by = BOARD.y - 24;
+      else if (pos.y >= 222 && by < BOARD.y + BOARD.h + 26) by = BOARD.y + BOARD.h + 30;
+    }
+    // 胶囊按「20」两字符估计 ≈ 32×18
+    const cw = 32, ch = 18;
+    const overlap = !(lx + lw <= bx - cw / 2 || bx + cw / 2 <= lx ||
+      ly + lh <= by - ch / 2 || by + ch / 2 <= ly);
+    if (overlap) clashSeat += '座位' + seat + ' ';
+  });
+  ok(!clashSeat, '8 人桌动作标签与注码胶囊不重叠' + (clashSeat ? '（冲突：' + clashSeat + '）' : ''));
+  // 20.2 标签挂位都在屏内
+  const pillOut = pts8.filter((pos, seat) => {
+    const lx = actionPillX(pos, seat === 0, 46);
+    return lx < 6 || lx + 46 > 926 - 6;
+  });
+  ok(!pillOut.length, '8 人桌动作标签全部落在可视区内');
+  // 20.3 我自己的标签在面板左侧，不与我的底牌（面板右内）抢位置
+  const mePillX = actionPillX(pts8[0], true, 46);
+  ok(mePillX + 46 <= 463 - SEAT.meW / 2, '我的动作标签挂在自己面板左侧（不压底牌）');
+  // 20.4 加注面板：不遮公共牌/底池，也不压行动栏
+  ok(RAISE_PANEL.y > BOARD.y + BOARD.h, '加注面板上沿在公共牌下沿之下（公共牌仍可见）');
+  ok(RAISE_PANEL.y > 232 + 9, '加注面板上沿在底池胶囊之下（底池仍可见）');
+  ok(RAISE_PANEL.y + RAISE_PANEL.h <= 374, '加注面板下沿不压行动栏（y=378）');
+  ok(RAISE_PANEL.w === 420, '加注面板宽度仍容得下 6~7 档预设');
+  // 20.5 我的底牌在面板内留边（右侧 10px 外边距，名字区不被挤）
+  ok(SEAT.meW - (SEAT.meCardW * 2 + 4 + 10) >= 70, '我的底牌占位不挤掉名字区（剩余 ' +
+    (SEAT.meW - (SEAT.meCardW * 2 + 4 + 10)) + 'px）');
+  // 20.6 真渲染一帧：加注面板按钮都在面板框内
+  const raiseT = mgr.push(TableScene, { mode: 'ai', quick: true, max: 6 });
+  raiseT.startGame();
+  raiseT.raiseOpen = true;
+  raiseT.raiseTo = raiseT.game.legalActions(0) ? raiseT.game.legalActions(0).minRaiseTo : 40;
+  let raiseErr = null;
+  try { mgr.step(0.016); } catch (e) { raiseErr = e; }
+  ok(raiseErr === null, '加注面板渲染不抛错');
+  const presets = input.hits.filter(h => h && h.y >= RAISE_PANEL.y - 2 && h.y + h.h <= RAISE_PANEL.y + RAISE_PANEL.h + 2);
+  ok(presets.length >= 5, '加注面板按钮都落在面板框内（' + presets.length + ' 个命中区）');
 
 /* ---------- 输出 ---------- */
 function report() {

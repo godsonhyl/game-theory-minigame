@@ -25,8 +25,8 @@ const SEAT = {
   oppW: 104, oppH: 46,
   meW: 176, meH: 58,
   oppCardW: 28, oppCardH: 38,
-  meCardW: 34, meCardH: 48,
-  cardTuck: 8 // 对手牌被面板遮住的高度
+  meCardW: 32, meCardH: 44,
+  cardTuck: 10 // 对手牌被面板遮住的高度（越大牌越「插进牌座」，面板区越干净）
 };
 
 /** 公共牌区：5 张牌 + 空槽占位 */
@@ -53,6 +53,39 @@ function seatPositions(total) {
     out.push({ x: CX + RX * Math.cos(a), y: CY + RY * Math.sin(a) });
   }
   return out;
+}
+
+/**
+ * 动作标签（跟注/加注/弃牌…）的挂位：一律挂在「远离桌心」那一侧——右半区挂面板右侧、
+ * 左半区（含我的座位）挂面板左侧，并夹在可视区内。注码胶囊走「座位→桌心」径向，
+ * 两者的着力方向相反，标签就不会再被注码压住（2026-12-31 真机截图问题）。
+ * 抽成纯函数是为了让 tests 能直接断言几何，而不是靠人眼看截图。
+ */
+function actionPillX(pos, isMe, lw) {
+  const outwardRight = !isMe && pos.x > CX + 20;
+  const x = pos.x - (isMe ? SEAT.meW : SEAT.oppW) / 2;
+  const w = isMe ? SEAT.meW : SEAT.oppW;
+  const raw = outwardRight ? x + w + 6 : x - 6 - lw;
+  return Math.max(6, Math.min(theme.DESIGN_W - lw - 6, raw));
+}
+
+/** 加注面板外框（渲染与测试共用）：压在底池/公共牌之下、行动栏之上。 */
+const RAISE_PANEL = { w: 420, h: 126, y: 248 };
+
+/**
+ * 好友房空位：只画一个虚线感（低透明度描边）的空座位槽 + 「空位」字，
+ * 不挂名字/筹码/倒计时/长按，避免空椅子看着像在座玩家。
+ */
+function drawEmptySeat(g, pos) {
+  const w = 84, h = 34;
+  const x = pos.x - w / 2, y = pos.y - h / 2;
+  g.save();
+  g.globalAlpha = 0.55;
+  W.roundRect(g, x, y, w, h, 10, 'rgba(8,20,16,0.42)', 'rgba(214,178,104,0.30)', 1);
+  g.restore();
+  W.text(g, '空位', pos.x, pos.y + 4, {
+    size: theme.font.xs, color: 'rgba(214,178,104,0.55)', align: 'center'
+  });
 }
 
 function renderTable(g, input, scene) {
@@ -162,6 +195,13 @@ function renderGame(g, hit, scene) {
     const active = game.actionSeat === p.seat && !game.result;
     const winner = game.result && game.result.winners && game.result.winners.indexOf(p.seat) >= 0;
 
+    // 好友房空位（房主没加机器人的座位）：画淡描边空座槽就跳过，
+    // 免得空椅子被当成在座玩家去长按看读数。
+    if (!isMe && scene.mode === 'friend' && p.sittingOut) {
+      drawEmptySeat(g, pos);
+      return;
+    }
+
     // 赢家外框：只有摊牌赢家套绿框；当前行动者靠面板自己的金色描边 + 头像金环
     if (winner) {
       W.roundRect(g, x - 4, y - rise - 4, w + 8, h + rise + 8, theme.radius.md, null, C.green, 2);
@@ -189,12 +229,13 @@ function renderGame(g, hit, scene) {
       lineWidth: active || winner ? 2 : 1
     });
 
-    // 我的牌在面板内部右侧，必须画在面板之后
+    // 我的牌在面板内部右侧，必须画在面板之后（右边留 10px，竖向居中）
     if (isMe) {
-      const cx0 = x + w - 2 * SEAT.meCardW - 4 - 8;
+      const cx0 = x + w - 2 * SEAT.meCardW - 4 - 10;
+      const cy0 = y + Math.round((h - SEAT.meCardH) / 2);
       for (let k = 0; k < 2; k++) {
         const code = visibleHole && visibleHole[k] !== undefined ? P.cardToCode(visibleHole[k]) : 'back';
-        W.card(g, cx0 + k * (SEAT.meCardW + 4), y + 5, SEAT.meCardW, SEAT.meCardH, code);
+        W.card(g, cx0 + k * (SEAT.meCardW + 4), cy0, SEAT.meCardW, SEAT.meCardH, code);
       }
     }
 
@@ -261,9 +302,10 @@ function renderGame(g, hit, scene) {
       (p.folded ? '弃牌' : '');
     if (label && !active) {
       const lw = Math.max(30, nameWidth(g, label, theme.font.xs, 84) + 14);
-      // 挂在「远离桌心」那一侧：左半区往右、右半区往左，都不会顶到屏幕边也不会压到自己的底牌
-      const lx = isMe ? x - 8 - lw
-        : (pos.x > CX + 40 ? x - 8 - lw : x + w + 4);
+      // 挂在「远离桌心」那一侧：右半区挂面板右侧、左半区（含我）挂面板左侧。
+      // 注码胶囊走「座位→桌心」径向，两者因此分处面板两侧，不再互相压字
+      // （旧写法两侧都往桌心挂，胶囊会盖住「跟注/加注」标签的一半）。
+      const lx = actionPillX(pos, isMe, lw);
       const ly = pos.y - 16;
       const tone = actionColor(label);
       // 刚发生的动作闪一下：外扩光环 + 前 0.3 相位反色填充，1.4s 内收干净
@@ -286,7 +328,10 @@ function renderGame(g, hit, scene) {
     // 倒计时：贴在面板右侧外面，不压牌也不压名字
     if (active && scene.tickLeft > 0 && !isMe) {
       const tw = 28;
-      const txx = Math.min(theme.DESIGN_W - 8 - tw, x + w + 4);
+      // 倒计时也挂「远离桌心」那一侧：与动作标签同一列（行动中的座位本来没有标签，不撞），
+      // 空出来的内侧位置留给注码胶囊——否则大盲刚投注、又轮到他人行动时，
+      // 「12s」会被「20」注码整个盖掉（2026-12-31 真机截图）。
+      const txx = actionPillX(pos, isMe, tw);
       W.pill(g, scene.tickLeft + 's', txx, pos.y - 9, {
         size: 10, h: 18, w: tw,
         color: scene.tickLeft <= 5 ? C.red : C.gold,
@@ -540,22 +585,23 @@ function renderRaisePanel(g, hit, scene) {
   g.fillStyle = 'rgba(4,10,8,0.55)';
   g.fillRect(0, 46, theme.DESIGN_W, 330);
   g.restore();
-  // 面板 420×156：y 220..376 正好压到行动栏（y=378）上沿，不遮按钮。
+  // 面板 420×126，y 248..374：压在底池（232）与公共牌（到 226）之下、行动栏（378）之上，
+  // 加注时底池/公共牌/四个动作按钮全都还看得见，只有我自己的座位面板被面板接管。
   // 选档行要放 6~7 档（翻前 BB 语言 / 翻后池比例语言），宽度必须给足 420。
-  const x = CX - 210, y = 220, w = 420, h = 156;
+  const x = CX - RAISE_PANEL.w / 2, y = RAISE_PANEL.y, w = RAISE_PANEL.w, h = RAISE_PANEL.h;
   W.panel(g, x, y, w, h, { fill: '#0c1d18', stroke: C.gold, lineWidth: 2 });
   // 我的底牌搬进面板头部右侧：面板盖住了我的座位面板，加注时也必须看得见自己的牌
   const meHole = (scene.game.players && scene.game.players[0] && scene.game.players[0].hole) || [];
   for (let k = 0; k < 2; k++) {
     if (meHole[k] === undefined) continue;
-    W.card(g, x + w - 16 - 64 + k * 34, y + 8, 30, 42, P.cardToCode(meHole[k]));
+    W.card(g, x + w - 16 - 64 + k * 34, y + 6, 30, 40, P.cardToCode(meHole[k]));
   }
   // 标题行：加注至 + 当前金额；下面一行放最小/最大（贴左，右侧留牌位）
-  W.text(g, '加注至', x + 16, y + 24, { size: theme.font.md, color: C.muted });
-  W.text(g, String(scene.raiseTo), x + 76, y + 22, {
+  W.text(g, '加注至', x + 16, y + 22, { size: theme.font.md, color: C.muted });
+  W.text(g, String(scene.raiseTo), x + 76, y + 20, {
     size: theme.font.xl, weight: '700', color: C.gold
   });
-  W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + 16, y + 44, {
+  W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + 16, y + 40, {
     size: theme.font.xs, color: C.dim
   });
 
@@ -572,26 +618,26 @@ function renderRaisePanel(g, hit, scene) {
   const bw = Math.floor((innerW - gap * (n - 1)) / n);
   presets.forEach((p, i) => {
     W.button(g, hit, {
-      x: innerX + i * (bw + gap), y: y + 54, w: bw, h: 26, label: p.t,
+      x: innerX + i * (bw + gap), y: y + 50, w: bw, h: 24, label: p.t,
       fontSize: 9, variant: 'gold', onClick: () => scene.onPresetTap && scene.onPresetTap(p.k)
     });
   });
 
   // 第三行：±20 / 取消 / 确认加注（12+66+6+66+6+84+6+162+12 = 420）
   W.button(g, hit, {
-    x: x + 12, y: y + 88, w: 66, h: 28, label: '− 20', fontSize: theme.font.sm,
+    x: x + 12, y: y + 80, w: 66, h: 26, label: '− 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo - 20)
   });
   W.button(g, hit, {
-    x: x + 84, y: y + 88, w: 66, h: 28, label: '+ 20', fontSize: theme.font.sm,
+    x: x + 84, y: y + 80, w: 66, h: 26, label: '+ 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo + 20)
   });
   W.button(g, hit, {
-    x: x + 156, y: y + 88, w: 84, h: 28, label: '取消', fontSize: theme.font.sm,
+    x: x + 156, y: y + 80, w: 84, h: 26, label: '取消', fontSize: theme.font.sm,
     onClick: () => { scene.raiseOpen = false; }
   });
   W.button(g, hit, {
-    x: x + 246, y: y + 88, w: 162, h: 28, label: '确认加注', fontSize: theme.font.sm,
+    x: x + 246, y: y + 80, w: 162, h: 26, label: '确认加注', fontSize: theme.font.sm,
     variant: 'primary', onClick: () => scene.act('raise', scene.raiseTo)
   });
 
@@ -599,7 +645,7 @@ function renderRaisePanel(g, hit, scene) {
   const pot = scene.game.potTotal ? scene.game.potTotal() : 0;
   const ratio = legal.toCall > 0 ? Math.round(legal.toCall / Math.max(1, pot + legal.toCall) * 100) : 0;
   W.text(g, legal.toCall > 0 ? `池 ${pot} · 需跟注 ${legal.toCall} · 池比 ${ratio}%` : `池 ${pot} · 无需跟注`,
-    CX, y + 130, {
+    CX, y + 112, {
       size: theme.font.xs,
       color: legal.toCall > 0 && ratio >= 34 ? C.orange : C.muted,
       align: 'center'
@@ -614,7 +660,7 @@ function renderWaiting(g, hit, scene) {
 
   if (scene.mode === 'friend') {
     W.text(g, '房号：' + (scene.room || '未连接') + '  ·  ' + scene.seatCount + ' 人桌',
-      CX, y + 52, { size: theme.font.sm, color: C.muted, align: 'center' });
+      CX, y + 44, { size: theme.font.sm, color: C.muted, align: 'center' });
     W.button(g, hit, {
       x: x + 20, y: y + 68, w: 120, h: 28, label: '复制房号', fontSize: theme.font.xs,
       onClick: () => { scene.router.setClipboard(scene.room); scene.router.toast('房号已复制'); }
@@ -631,6 +677,15 @@ function renderWaiting(g, hit, scene) {
         onClick: () => scene.removeBot()
       });
     }
+    // 空房提示：默认不加机器人，只有房主一人时明确告诉房主怎么补位
+    // （放在房号行下方那一行，不挤座位列表；座位列表起始行固定在 y+112）
+    const seated = (scene.waitSeats || [])
+      .filter(s => s && (s.isBot || (s.occupied !== false && !s.empty))).length;
+    if (scene.host && seated <= 1) {
+      W.text(g, '空房：分享房号拉好友，或点「添加机器人」补位', CX, y + 58, {
+        size: theme.font.xs, color: C.goldDim, align: 'center'
+      });
+    }
   } else {
     W.text(g, scene.mode === 'sng' ? '固定 2000 筹码 · 3 分钟涨盲 · 最后存活夺冠'
       : `难度：${levelName(scene.level)} · 买入 1000 · 盲注 10/20`,
@@ -638,11 +693,14 @@ function renderWaiting(g, hit, scene) {
   }
 
   const seats = scene.waitSeats || [];
+  // 座位列表按人数自适应行距：9 人桌 5 行时压缩到 24，保证最后一排不压到按钮
+  const rows = Math.max(1, Math.ceil(seats.length / 2));
+  const rowStep = Math.min(28, Math.floor((120 - 24) / Math.max(1, rows - 1)));
   seats.forEach((s, i) => {
     const col = i % 2;
     const row = Math.floor(i / 2);
     const sx = x + 24 + col * 194;
-    const sy = y + 112 + row * 28;
+    const sy = y + 112 + row * rowStep;
     W.panel(g, sx, sy, 178, 24, { radius: 6, fill: C.panelLight });
     const name = s.name || '';
     W.text(g, `${name}${s.isMe ? '（我）' : ''}`, sx + 10, sy + 12, { size: theme.font.xs });
@@ -660,17 +718,17 @@ function renderWaiting(g, hit, scene) {
 
   if (scene.mode === 'friend') {
     W.button(g, hit, {
-      x: x + 40, y: y + 240, w: 150, h: 34,
+      x: x + 40, y: y + 236, w: 150, h: 34,
       label: scene.host ? '开始牌局' : (scene.ready ? '取消准备' : '准备'),
       variant: scene.host ? 'primary' : 'gold', onClick: () => scene.startFriendGame()
     });
     W.button(g, hit, {
-      x: x + 230, y: y + 240, w: 150, h: 34, label: '离开房间', variant: 'danger',
+      x: x + 230, y: y + 236, w: 150, h: 34, label: '离开房间', variant: 'danger',
       onClick: () => scene.leaveRoom()
     });
   } else {
     W.button(g, hit, {
-      x: CX - 80, y: y + 240, w: 160, h: 34, label: '开始游戏', variant: 'primary',
+      x: CX - 80, y: y + 236, w: 160, h: 34, label: '开始游戏', variant: 'primary',
       onClick: () => scene.startGame()
     });
   }
@@ -1029,5 +1087,5 @@ function renderCoachModal(g, hit, scene) {
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
-  oppCardLayout
+  oppCardLayout, actionPillX, RAISE_PANEL
 };

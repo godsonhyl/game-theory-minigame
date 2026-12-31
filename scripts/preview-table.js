@@ -445,6 +445,38 @@ function main() {
   s7.scene.closeOppCard = () => {};
   render('07-opp-card', s7.scene, outDir);
 
+  // 8) 8 人好友房：3 个空位 + 多座位注码/动作标签同时在场（真机「拥挤/加注被遮盖」的那个场面）
+  const g8 = (() => {
+    const names = ['我', '苏晴', '陈默', '赵岩', '周叙', '林小满', '徐白', '何川'];
+    const players = names.map((nm, i) => ({
+      id: i, name: nm, seat: i, stack: 1000, isHuman: i === 0, style: 'balanced'
+    }));
+    const g = P.createGame({ players, sb: 10, bb: 20, dealerSeat: 0, seed: 20261233 });
+    [5, 6, 7].forEach(s => { g.players[s].sittingOut = true; });   // 房主没加机器人的空位
+    g.startHand();
+    return g;
+  })();
+  // 两三个座位先跟注/加注：注码胶囊与动作标签会同时挂在环上
+  for (let i = 0; i < 3 && g8.actionSeat >= 0; i++) {
+    const s = g8.actionSeat;
+    const lg = g8.legalActions(s);
+    g8.act(s, i === 1 && lg.canRaise ? 'raise' : (lg.canCheck ? 'check' : 'call'),
+      i === 1 && lg.canRaise ? lg.minRaiseTo : 0);
+  }
+  ageActions(g8, null);
+  const s8 = makeScene(g8, { mode: 'friend', room: '547404', host: true });
+  s8.scene.tickLeft = 12;
+  render('08-8max-empty-seats', s8.scene, outDir);
+
+  // 9) 好友房等待室（默认空房：只有我在座，其余空位 + 补位提示）
+  const g9 = newGame(8, { seed: 53 });
+  const waitSeats = [{ seat: 0, name: '我', isMe: true, isBot: false, occupied: true, ready: true, empty: false }];
+  for (let i = 1; i < 8; i++) {
+    waitSeats.push({ seat: i, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true });
+  }
+  const s9 = makeScene(g9, { mode: 'friend', room: '547404', phase: 'waiting', host: true, waitSeats });
+  render('09-waiting-empty-room', s9.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 
