@@ -260,7 +260,21 @@ this.sb = Math.round(this.bb / 2);
 | 修掉的老 bug | 题目页 `quickEquity` 返回的是对象（`{equity,...}`），旧代码直接 `*100` → 题面胜率显示 `NaN%`，现在取 `.equity` |
 | 回归 | 新增 `tests/test-highlights.js`（20 项）；运行时断言 84 → 133（气泡、分享文案、高光落库与飘字、连胜重置、页签切换、亮牌开关、题型选项、建房第一步） |
 
-累计测试基线：engine 372 / runtime 133 / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 73 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → 44 文件 / 250.4 KB。
+### 第五批（小游戏化收口：SNG 终局 / 读数卡布局 / 好友轮询调度）
+
+| 编号 | 问题 | 改法 |
+| --- | --- | --- |
+| 5.1 | SNG 终局名次倒置 + 重复高光 | `_sngRecordEliminations` 幂等记账（新淘汰者从末位倒推，下限 2），供 `_sngDetectEliminations` / `_sngCheckFinalize` 共用；`_sngCheckFinalize` 先 `_sngEnding` 早守卫、先补记终局手输光者、再按筹码降序给幸存者分名次（唯一幸存者拿 1），`sngPlacement` 取自 `sngPlaces[0]`，仅 `addHighlight` 成功才设 `highlight`；新增 `_sngFillMissingPlaces` 在 `_onMatchEnd` 生成 summary 前兜底并回填 `sngPlacement`；`_startHand` 失败 SNG 分支先 `_sngDetectEliminations` 再收尾 |
+| 5.2 | 读数卡「本手统计」累计历史 | `showOpponentCard` 反向找最后一个 `hand_start`，只把该手事件切片传给 `analyzeOpponent`（此前传全量 events，`analyzeOpponent` 不按手分段，会把上几手动作累加进来）；无 `hand_start` 返回 null，渲染层跳过该行 |
+| 5.3 | 读数卡元素重叠/溢出卡底 | 导出纯几何 `oppCardLayout(card)`（h=360，y=34..394 在 428 视口内；`tell` 框吃剩余高度、`maxLines` 按框高反算 1..5 行；关闭按钮 `y+h-36`）；`renderOppCard` 改按布局绘制。`widgets.wrapText` 的 `\n` 分支补 `maxLines` 检查（此前显式换行绕过上限，多行文案画到卡片外） |
+| 5.4 | 房主轮询反复重置 bot 调度延迟 | `_pollFriend` host 尾部补调度加 `!this.aiTimer` 守卫（`_scheduleIfNeeded` 会先清旧 timer 重建，旧实现每 1.5s 轮询都重置，等待中的 bot 可能永远等不到出手）；`phase==='playing' && !game.result` 才补 |
+| 5.5 | SNG 可补码 / 可站起 | 补码限 `mode === 'ai'`（`canRebuy`/`rebuy()` 双闸）；站起限于 `mode === 'ai'` 或好友房房主（`openSettings` + `toggleSitOut` 返回空操作），避免 SNG 站起致下一手人数不足被误判终局 |
+| 5.6 | 结算卡高光行与 VPIP/按钮挤在一起 | `renderSettlement` h 168→188，y 122→120，高光行移到 `y+140`，按钮统一 `btnY = y+h-32`；删除死常量 `READY_TIMEOUT_SEC` |
+| 5.7 | 回归测试 | `tests/test-minigame-runtime.js` 新增第 14 节（SNG 输光/夺冠终局名次与高光幂等、禁补码禁站起、读数卡几何与渲染、本手统计切片、`_pollFriend` 不重置 `aiTimer`、AI 桌菜单、结算按钮），运行时断言 133 → 179 |
+
+第五批落地时的基线：engine 372 / runtime 179 / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 73 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → 44 文件 / 796.7 KB（压缩后 268.8 KB）。
+
+> 与本地「§8 牌桌 UI 重设计」分支合并后的统一基线见文末「合并基线」一节。
 
 ---
 
@@ -319,9 +333,9 @@ this.sb = Math.round(this.bb / 2);
 
 ### 8.4 回归
 
-`npm test` 全绿：engine 372 / **runtime 165** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 257.5 KB（压缩后，上限 4MB）。
+`npm test` 全绿：engine 372 / **runtime 211** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 813.8 KB（压缩后 275.9 KB，上限 4MB）。
 
-预览图见 `docs/ui-preview/`（01~06）。暂未处理：`renderLog` 仍只显示 2 行（旧版信息量问题，等宽高定了再谈滚动）；右中那个孤立手柄图标不是本项目绘制，判断为开发者工具的调试覆盖物。
+预览图见 `docs/ui-preview/`（01~07，07 是对手读数卡）。暂未处理：`renderLog` 仍只显示 2 行（旧版信息量问题，等宽高定了再谈滚动）；右中那个孤立手柄图标不是本项目绘制，判断为开发者工具的调试覆盖物。
 
 ### 8.5 好友房轮询改成自适应档位
 
@@ -339,3 +353,23 @@ this.sb = Math.round(this.bb / 2);
 连续失败按 `200ms/次` 退避（上限 +800ms），网络抖动时不把重试打满。顺带修掉一个隐患：原来 `setInterval` 的句柄被丢进 `this.timers` 里用 `clearTimeout` 清——**clearTimeout 清不掉 interval**，离房后轮询其实还在跑（只是靠 `this.destroyed` 短路）。自调度的 `setTimeout` 链天然被 `_clearTimers` 收干净。
 
 测试加 5 条档位断言（轮到我 / 别人行动 / 本手结束 / 待消化 / 等待室）+ 1 条「跟拍档位必须短于 1.4s 高亮窗口」。这组断言里还顺手修了一个自己埋的坑：`flashPhase(Date.now())` 断言「相位恰好为 0」会因毫秒抖动偶发失败（`npm test` 里挂、单跑却过），改成传显式 `now`。
+
+---
+
+## 9. 合并远端 026c6f4（2026-12-31）
+
+远端 `026c6f4 fix: 小游戏化收口（SNG 终局名次/读数卡布局/轮询调度）+ 第五批回归` 是本地 `1bc8d40` 的后代（不是改写历史），`git merge --no-ff` 撞出 15 处冲突，全部按「远端功能优先、本地视觉/布局改动叠加」解：
+
+| 冲突文件 | 处理 |
+| --- | --- |
+| `src/ui/table-render.js`（11 处） | 座位改按远端 `p.seat` 取锚点（座位号可能不连续，`players` 数组下标 ≠ seat，本地旧写法会错位），尺寸仍用本地 `SEAT`；气泡/飘字挂位改回 `seatTop(seat)/seatBottom(seat)`（本地旧写法传了未定义的 `idx`，好友房气泡会画到 NaN 坐标）；结算卡保留本地遮罩 + 190 高，采用远端「VPIP 上、高光下 + remoteMode 双按钮贴底」；加注面板取远端 420×156 的六~七档预设语言与 `presetsForStreet/onPresetTap` API，叠加本地「只压暗桌面、把我的手牌搬进面板头部」；`oppCardLayout` 并入导出 |
+| `src/scenes/table.js`（自动合并） | 远端的「轮询调度」只改了 `_pollFriend` 尾部补调度的 `!aiTimer` 守卫，与本地 `_syncStep` 自适应链不冲突；确认全文件只剩一条轮询循环（无 `setInterval` 残留、无重复方法定义） |
+| `src/scenes/puzzle.js`（2 处） | 取远端「选中态 primary 高亮 + `puzzle:answer` tag」，保留本地 `gap` 变量与去重注释；`widgets.button` 补一条命中区，`o.tag` 不再吞掉 `btn:<label>`（否则 p12 那条老断言直接挂） |
+| `tests/test-minigame-runtime.js` | 双方各加了一节「第 14 节」：本地保留为 14（结算卡触发/题目按钮去重/离房），远端顺延为 15（SNG 名次、读数卡几何、本手统计切片），异步的 `_pollFriend` 用例独立成 16，AI 桌菜单与结算按钮成 17 |
+| `CLAUDE.md` / 本文件 | 命令清单取并集；本文件把「第五批」排在「§8 UI 重设计」之前，并按合并结果重算基线 |
+
+合并后顺手修的两个显示问题：读数卡「打法风格」标题与首条风格条只差 8px（9px 字号下贴字），改成行距 16、标题下移 14px；`renderSettlement` 用本地 190 高 + 遮罩，行距按远端口径重排（VPIP y+122、高光 y+140、按钮 `y+h-32`）。
+
+### 合并基线
+
+`npm test` 13 套件全绿：engine 372 / **runtime 211** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38；`npm run pack` → **44 文件 / 813.8 KB**（压缩后 275.9 KB，上限 4MB）。

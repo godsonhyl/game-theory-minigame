@@ -79,6 +79,7 @@ class PuzzleScene extends Scene {
     // 老题没有 options 时由 optionsOf 回落成「跟注 / 弃牌」。
     // ⚠️ 只按 options 画一次——早先这里先画了写死的跟注/弃牌、又画 options，
     // 两个按钮区坐标重合，「过牌/下注」题会叠出「跟注/过牌」「弃牌/下注」双层文字。
+    // options 按钮统一带 puzzle:answer tag（W.button 同时保留 btn:<label>，测试两头都能锚定）。
     W.text(g, '你的判断是？', 48, 294, { size: theme.font.md, weight: '600', color: C.gold });
     const opts = optionsOf(p);
     const bw = opts.length > 2 ? 120 : 140;
@@ -86,7 +87,11 @@ class PuzzleScene extends Scene {
     opts.forEach((o, i) => {
       W.button(g, hit, {
         x: 160 + i * (bw + gap), y: 282, w: bw, h: 38, label: o.label,
-        variant: o.action === 'fold' ? 'danger' : 'green',
+        // 选中后高亮为 primary，未选中时保持首项绿、其余金以区分语义；
+        // onClick 仍受 `!this.choice` 门控——选中后再点不改变 choice。
+        variant: this.choice === o.action ? 'primary'
+          : (i === 0 ? 'green' : 'gold'),
+        tag: 'puzzle:answer',
         onClick: () => { if (!this.choice) this.choice = o.action; }
       });
     });

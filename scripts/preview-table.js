@@ -427,6 +427,24 @@ function main() {
   s6.scene.sngPlacement = 2;
   render('06-settlement', s6.scene, outDir);
 
+  // 7) 对手读数卡（长按对手面板；第五批 oppCardLayout 布局 + 本轮配色）
+  const g7 = newGame(6, { seed: 47 });
+  playTo(g7, 3);
+  const s7 = makeScene(g7, { mode: 'ai', level: 'advanced' });
+  s7.scene.oppCard = {
+    seat: 2, name: '赵岩', trait: '松凶型', desc: '翻前爱 3-bet，翻后不中牌也常开第二枪',
+    stack: 1980,
+    sum: { hands: 24, vpipPct: '62%', aggText: '2.40 : 1', styleLabel: '松凶', showdownText: '3 次' },
+    styleBars: [
+      { label: '激进度', pct: 78 }, { label: '紧度', pct: 34 }, { label: '诈唬', pct: 61 },
+      { label: '跟注度', pct: 46 }, { label: '摊牌率', pct: 22 }
+    ],
+    oppStats: { vpipText: '是', aggText: '2 次加注' },
+    tell: '连续两手在翻牌圈抢先开小注：多半在听牌，给他价格就好。\n河牌圈突然过牌：警惕慢打，别用中等牌力付大注。'
+  };
+  s7.scene.closeOppCard = () => {};
+  render('07-opp-card', s7.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 

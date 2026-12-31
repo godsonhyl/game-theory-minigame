@@ -150,9 +150,10 @@ function renderGame(g, hit, scene) {
   // ── 座位：对手牌悬浮在面板上方，我的牌在面板内右侧 ──
   const betChips = [];
   const tags = actionTagEntries(game);
-  game.players.forEach((p, i) => {
-    const pos = positions[i] || positions[0];
-    const isMe = i === 0;
+  // 按 p.seat 取座位锚点（座位号可能不连续，引擎 players 数组下标不等于 seat）。
+  game.players.forEach((p) => {
+    const pos = positions[p.seat] || positions[0];
+    const isMe = p.seat === 0;
     const w = isMe ? SEAT.meW : SEAT.oppW;
     const h = isMe ? SEAT.meH : SEAT.oppH;
     const x = pos.x - w / 2;
@@ -310,14 +311,12 @@ function renderGame(g, hit, scene) {
 
   // ── 快捷聊天气泡（本地气泡，4 秒消失）──
   (scene.bubbles || []).forEach(b => {
-    const idx = game.players.findIndex(p => p.seat === b.seat);
-    if (idx < 0) return;
-    const pos = positions[idx] || positions[0];
+    const pos = positions[b.seat] || positions[0];
     const text = String(b.text || '');
     const bw = Math.min(180, 18 + text.length * 12);
     const bh = 24;
     const bx = Math.max(6, Math.min(theme.DESIGN_W - bw - 6, pos.x - bw / 2));
-    const by = seatTop(idx) - bh - 4;
+    const by = seatTop(b.seat) - bh - 4;
     W.roundRect(g, bx, by, bw, bh, 10, 'rgba(232,188,106,0.92)', null);
     W.text(g, text, bx + bw / 2, by + 12, {
       size: theme.font.xs, weight: '600', color: '#101d18', align: 'center', maxWidth: bw - 10
@@ -326,14 +325,12 @@ function renderGame(g, hit, scene) {
 
   // ── 结算飘字（+筹码 / 牌型名） ──
   (scene.flashes || []).forEach(f => {
-    const idx = game.players.findIndex(p => p.seat === f.seat);
-    if (idx < 0) return;
-    const pos = positions[idx] || positions[0];
+    const pos = positions[f.seat] || positions[0];
     const lines = [f.text].concat(f.name ? [f.name] : []);
     const bw = 90;
     const bh = lines.length > 1 ? 40 : 24;
     const bx = Math.max(6, Math.min(theme.DESIGN_W - bw - 6, pos.x - bw / 2));
-    const by = seatBottom(idx) + 6;
+    const by = seatBottom(f.seat) + 6;
     W.roundRect(g, bx, by, bw, bh, 10, 'rgba(6,16,13,0.88)', C.goldDim, 1);
     lines.forEach((t, k) => {
       W.text(g, t, bx + bw / 2, by + (k === 0 ? 12 : 29), {
@@ -344,7 +341,8 @@ function renderGame(g, hit, scene) {
     });
   });
 
-  // ── 结算横幅（仅「一手打完、还要继续」时；整局结束改由下面的结算卡接手） ──
+  // ── 结算横幅：只在牌局内（game.result）且尚未进入局级结算（phase!=='result'）显示 ──
+  // 局级结算由 renderSettlement 接管，避免两层叠加把「下一手」与「再来一局」并列。
   // 位置放在底池区（此时底池已结算为空），不再压住我的面板与行动栏。
   if (game.result && scene.phase !== 'result') {
     const winners = game.result.winners || [];
@@ -371,8 +369,9 @@ function renderGame(g, hit, scene) {
   }
 
   // ── 行动栏 ──
-  // 好友端也要能操作：动作经 roomSync.pushAction 上行，由房主权威端应用
-  if (!game.result && game.actionSeat === 0) {
+  // 好友端也要能操作：动作经 roomSync.pushAction 上行，由房主权威端应用。
+  // 仅在牌局进行中（phase==='playing'）且轮到我时渲染，结算/等待阶段不显示。
+  if (!game.result && game.actionSeat === 0 && scene.phase === 'playing') {
     renderActionBar(g, hit, scene);
   }
   // 站起观战中的提示（不占行动栏位置：站起时本人已弃牌，行动栏本来就不显示）
@@ -384,9 +383,9 @@ function renderGame(g, hit, scene) {
   if (scene.raiseOpen) {
     renderRaisePanel(g, hit, scene);
   }
-  if (scene.phase === 'result') {
-    renderSettlement(g, hit, scene);
-  }
+  // 局级结算面板：phase==='result' 时显示在最上层（不要求 !game.result，
+  // AI 桌 _onMatchEnd 可在 game.result 仍在场时进入 result 阶段）。
+  if (scene.phase === 'result') renderSettlement(g, hit, scene);
 }
 
 /**
@@ -402,6 +401,8 @@ function renderGame(g, hit, scene) {
 function renderSettlement(g, hit, scene) {
   const s = scene.summary || (scene._buildSummary ? (scene.summary = scene._buildSummary()) : null);
   const w = 300;
+  // 高度 190 + 纵向重排：数值行距 18，VPIP 行在 y+122、高光行在 y+140，
+  // 两者各占一行（同一行会顶到按钮），按钮统一贴底（y+h-32）。
   const h = 190;
   const x = CX - w / 2;
   const y = 112;
@@ -411,8 +412,8 @@ function renderSettlement(g, hit, scene) {
   g.fillRect(0, 46, theme.DESIGN_W, theme.DESIGN_H - 46);
   g.restore();
   W.panel(g, x, y, w, h);
-  const title = scene.mode === 'sng' ? 'SNG 结束 · 第 ' + (scene.sngPlacement || 1) + ' 名' : '本桌结算';
-  W.text(g, title, CX, y + 26, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
+  const title = scene.mode === 'sng' ? 'SNG 结束 · 第 ' + (scene.sngPlacement || (s && s.placement) || 1) + ' 名' : '本桌结算';
+  W.text(g, title, CX, y + 24, { size: theme.font.xl, weight: '700', color: C.gold, align: 'center' });
   if (s) {
     const rows = [
       ['手数', s.hands + ' 手'],
@@ -421,35 +422,48 @@ function renderSettlement(g, hit, scene) {
       ['盈亏', (s.net >= 0 ? '+' : '') + s.net]
     ];
     rows.forEach((r, i) => {
-      const ry = y + 50 + i * 20;
+      const ry = y + 46 + i * 18;
       W.text(g, r[0], x + 26, ry, { size: theme.font.sm, color: C.muted });
       W.text(g, r[1], x + w - 26, ry, {
         size: theme.font.sm, align: 'right',
         color: r[1].charAt(0) === '+' ? C.green : (r[1].charAt(0) === '-' ? C.red : C.text)
       });
     });
-    // 高光与 VPIP/风格上下分两行：同一行会顶到按钮
-    if (scene.highlight) {
-      W.text(g, '★ 高光：' + scene.highlight.text, CX, y + 132, {
-        size: theme.font.xs, color: C.gold, align: 'center'
-      });
-    }
-    W.text(g, `VPIP ${s.vpip} · AGG ${s.agg} · ${s.style}`, CX, y + 150, {
+    W.text(g, `VPIP ${s.vpip} · AGG ${s.agg} · ${s.style}`, CX, y + 122, {
       size: theme.font.xs, color: C.muted, align: 'center'
     });
   }
-  W.button(g, hit, {
-    x: CX - 130, y: y + 162, w: 80, h: 24, label: '再来一局', fontSize: theme.font.xs,
-    variant: 'primary', onClick: () => scene.restart()
-  });
-  W.button(g, hit, {
-    x: CX - 40, y: y + 162, w: 80, h: 24, label: '分享战绩', fontSize: theme.font.xs,
-    variant: 'gold', onClick: () => scene.shareResult && scene.shareResult()
-  });
-  W.button(g, hit, {
-    x: CX + 50, y: y + 162, w: 80, h: 24, label: '返回首页', fontSize: theme.font.xs,
-    onClick: () => scene.router.reLaunch(require('../scenes/home').HomeScene)
-  });
+  if (scene.highlight) {
+    W.text(g, '★ 高光：' + scene.highlight.text, CX, y + 140, {
+      size: theme.font.xs, color: C.gold, align: 'center'
+    });
+  }
+  // 按钮布局：好友端 remoteMode 下不显示「再来一局」（点击会脱离镜像、无意义），
+  // 只放「分享战绩」+「返回首页」两个居中按钮；非 remoteMode 保留三按钮。
+  const btnY = y + h - 32;
+  if (scene.remoteMode) {
+    W.button(g, hit, {
+      x: CX - 100, y: btnY, w: 96, h: 26, label: '分享战绩', fontSize: theme.font.xs,
+      variant: 'gold', onClick: () => scene.shareResult && scene.shareResult()
+    });
+    W.button(g, hit, {
+      x: CX + 4, y: btnY, w: 96, h: 26, label: '返回首页', fontSize: theme.font.xs,
+      onClick: () => scene.router.reLaunch(require('../scenes/home').HomeScene)
+    });
+  } else {
+    W.button(g, hit, {
+      x: CX - 130, y: btnY, w: 80, h: 26, label: '再来一局', fontSize: theme.font.xs,
+      variant: 'primary', onClick: () => scene.restart()
+    });
+    W.button(g, hit, {
+      x: CX - 40, y: btnY, w: 80, h: 26, label: '分享战绩', fontSize: theme.font.xs,
+      variant: 'gold', onClick: () => scene.shareResult && scene.shareResult()
+    });
+    W.button(g, hit, {
+      x: CX + 50, y: btnY, w: 80, h: 26, label: '返回首页', fontSize: theme.font.xs,
+      onClick: () => scene.router.reLaunch(require('../scenes/home').HomeScene)
+    });
+  }
 }
 
 function renderActionBar(g, hit, scene) {
@@ -521,55 +535,75 @@ function renderActionBar(g, hit, scene) {
 function renderRaisePanel(g, hit, scene) {
   const legal = scene._legal ? scene._legal() : scene.game.legalActions(0);
   if (!legal) return;
-  // 只压暗桌面区域（不压行动栏）：加注时弃牌/跟注仍可点，牌也还看得见
+  // 只压暗桌面区域（不压行动栏）：加注时弃牌/跟注仍可点，公共牌也还看得见
   g.save();
-  g.fillStyle = 'rgba(4,10,8,0.5)';
+  g.fillStyle = 'rgba(4,10,8,0.55)';
   g.fillRect(0, 46, theme.DESIGN_W, 330);
   g.restore();
-  const x = 296, y = 246, w = 334, h = 126;
+  // 面板 420×156：y 220..376 正好压到行动栏（y=378）上沿，不遮按钮。
+  // 选档行要放 6~7 档（翻前 BB 语言 / 翻后池比例语言），宽度必须给足 420。
+  const x = CX - 210, y = 220, w = 420, h = 156;
   W.panel(g, x, y, w, h, { fill: '#0c1d18', stroke: C.gold, lineWidth: 2 });
-  // 面板挡住了我自己的面板，所以把我的底牌搬进面板头部——加注时也得看得见自己的牌
+  // 我的底牌搬进面板头部右侧：面板盖住了我的座位面板，加注时也必须看得见自己的牌
   const meHole = (scene.game.players && scene.game.players[0] && scene.game.players[0].hole) || [];
-  if (meHole.length >= 2) {
-    W.card(g, x + 14, y + 9, 26, 36, P.cardToCode(meHole[0]));
-    W.card(g, x + 42, y + 9, 26, 36, P.cardToCode(meHole[1]));
+  for (let k = 0; k < 2; k++) {
+    if (meHole[k] === undefined) continue;
+    W.card(g, x + w - 16 - 64 + k * 34, y + 8, 30, 42, P.cardToCode(meHole[k]));
   }
-  W.text(g, '加注至', x + 80, y + 30, { size: theme.font.md, color: C.muted });
-  W.text(g, String(scene.raiseTo), x + 140, y + 28, {
+  // 标题行：加注至 + 当前金额；下面一行放最小/最大（贴左，右侧留牌位）
+  W.text(g, '加注至', x + 16, y + 24, { size: theme.font.md, color: C.muted });
+  W.text(g, String(scene.raiseTo), x + 76, y + 22, {
     size: theme.font.xl, weight: '700', color: C.gold
   });
-  W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + w - 16, y + 30, {
-    size: theme.font.xs, color: C.dim, align: 'right'
+  W.text(g, `最小 ${legal.minRaiseTo} · 最大 ${legal.maxRaiseTo}`, x + 16, y + 44, {
+    size: theme.font.xs, color: C.dim
   });
 
-  const presets = [
-    { label: '最小', v: legal.minRaiseTo },
-    { label: '半池', v: Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo, scene.game.potTotal() / 2 + scene.game.currentBet)) },
-    { label: '底池', v: Math.min(legal.maxRaiseTo, Math.max(legal.minRaiseTo, scene.game.potTotal() + scene.game.currentBet)) },
-    { label: '全下', v: legal.maxRaiseTo }
-  ];
+  // 预设档位（按街面）：翻前 BB 语言 / 翻后池比例语言，由 scene.presetsForStreet 取。
+  // table.js 已实现该方法；防御性回退旧四预设（万一 scene 未实现）。
+  let presets = (typeof scene.presetsForStreet === 'function')
+    ? scene.presetsForStreet(scene.game.street)
+    : [{ k: 'min', t: '最小' }, { k: 'p50', t: '50%' }, { k: 'p100', t: '100%' }, { k: 'allin', t: '全下' }];
+  // 限制最多 7 个，避免极端情况下按钮被挤到不可见
+  if (!Array.isArray(presets) || !presets.length) presets = [{ k: 'min', t: '最小' }, { k: 'allin', t: '全下' }];
+  const innerX = x + 12, innerW = w - 24;
+  const n = presets.length;
+  const gap = 4;
+  const bw = Math.floor((innerW - gap * (n - 1)) / n);
   presets.forEach((p, i) => {
     W.button(g, hit, {
-      x: x + 14 + i * 78, y: y + 52, w: 70, h: 26, label: p.label,
-      fontSize: theme.font.xs, variant: 'gold', onClick: () => scene.setRaiseTo(p.v)
+      x: innerX + i * (bw + gap), y: y + 54, w: bw, h: 26, label: p.t,
+      fontSize: 9, variant: 'gold', onClick: () => scene.onPresetTap && scene.onPresetTap(p.k)
     });
   });
+
+  // 第三行：±20 / 取消 / 确认加注（12+66+6+66+6+84+6+162+12 = 420）
   W.button(g, hit, {
-    x: x + 14, y: y + 90, w: 60, h: 28, label: '− 20', fontSize: theme.font.sm,
+    x: x + 12, y: y + 88, w: 66, h: 28, label: '− 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo - 20)
   });
   W.button(g, hit, {
-    x: x + 82, y: y + 90, w: 60, h: 28, label: '+ 20', fontSize: theme.font.sm,
+    x: x + 84, y: y + 88, w: 66, h: 28, label: '+ 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo + 20)
   });
   W.button(g, hit, {
-    x: x + 152, y: y + 90, w: 78, h: 28, label: '取消', fontSize: theme.font.sm,
+    x: x + 156, y: y + 88, w: 84, h: 28, label: '取消', fontSize: theme.font.sm,
     onClick: () => { scene.raiseOpen = false; }
   });
   W.button(g, hit, {
-    x: x + 238, y: y + 90, w: 82, h: 28, label: '确认加注', fontSize: theme.font.sm,
+    x: x + 246, y: y + 88, w: 162, h: 28, label: '确认加注', fontSize: theme.font.sm,
     variant: 'primary', onClick: () => scene.act('raise', scene.raiseTo)
   });
+
+  // 底部提示行：池大小 / 需跟注 / 池比（与跟注按钮同源 toCall，纯算术）
+  const pot = scene.game.potTotal ? scene.game.potTotal() : 0;
+  const ratio = legal.toCall > 0 ? Math.round(legal.toCall / Math.max(1, pot + legal.toCall) * 100) : 0;
+  W.text(g, legal.toCall > 0 ? `池 ${pot} · 需跟注 ${legal.toCall} · 池比 ${ratio}%` : `池 ${pot} · 无需跟注`,
+    CX, y + 130, {
+      size: theme.font.xs,
+      color: legal.toCall > 0 && ratio >= 34 ? C.orange : C.muted,
+      align: 'center'
+    });
 }
 
 function renderWaiting(g, hit, scene) {
@@ -585,14 +619,18 @@ function renderWaiting(g, hit, scene) {
       x: x + 20, y: y + 68, w: 120, h: 28, label: '复制房号', fontSize: theme.font.xs,
       onClick: () => { scene.router.setClipboard(scene.room); scene.router.toast('房号已复制'); }
     });
-    W.button(g, hit, {
-      x: x + 150, y: y + 68, w: 120, h: 28, label: '添加机器人', fontSize: theme.font.xs,
-      onClick: () => scene.addBot()
-    });
-    W.button(g, hit, {
-      x: x + 280, y: y + 68, w: 120, h: 28, label: '移除机器人', fontSize: theme.font.xs,
-      onClick: () => scene.removeBot()
-    });
+    // 「添加/移除机器人」仅房主可点（guest 只看不控）——房主端 bots 是本地权威模型，
+    // 好友端 scene.bots 无意义（由 buildWaitLayout 合并），点了也改不了房主端。
+    if (scene.host) {
+      W.button(g, hit, {
+        x: x + 150, y: y + 68, w: 120, h: 28, label: '添加机器人', fontSize: theme.font.xs,
+        onClick: () => scene.addBot()
+      });
+      W.button(g, hit, {
+        x: x + 280, y: y + 68, w: 120, h: 28, label: '移除机器人', fontSize: theme.font.xs,
+        onClick: () => scene.removeBot()
+      });
+    }
   } else {
     W.text(g, scene.mode === 'sng' ? '固定 2000 筹码 · 3 分钟涨盲 · 最后存活夺冠'
       : `难度：${levelName(scene.level)} · 买入 1000 · 盲注 10/20`,
@@ -606,9 +644,17 @@ function renderWaiting(g, hit, scene) {
     const sx = x + 24 + col * 194;
     const sy = y + 112 + row * 28;
     W.panel(g, sx, sy, 178, 24, { radius: 6, fill: C.panelLight });
-    W.text(g, `${s.name}${s.isMe ? '（我）' : ''}`, sx + 10, sy + 12, { size: theme.font.xs });
-    W.text(g, s.ready ? '已准备' : (s.empty ? '空位' : '等待中'), sx + 168, sy + 12, {
-      size: theme.font.xs, color: s.ready ? C.green : C.dim, align: 'right'
+    const name = s.name || '';
+    W.text(g, `${name}${s.isMe ? '（我）' : ''}`, sx + 10, sy + 12, { size: theme.font.xs });
+    // 兼容两种布局对象（_buildWaitSeats 带 empty、buildWaitLayout 带 occupied）：
+    // 空位显示「空位」，已占座按 ready/isBot/普通三类显示状态文案与配色。
+    const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
+    const statusText = !occupied ? '空位'
+      : (s.ready ? '已准备' : (s.isBot ? '机器人' : '等待中'));
+    W.text(g, statusText, sx + 168, sy + 12, {
+      size: theme.font.xs,
+      color: !occupied ? C.dim : (s.ready ? C.green : (s.isBot ? C.goldDim : C.dim)),
+      align: 'right'
     });
   });
 
@@ -792,7 +838,67 @@ function renderCoach(g, hit, scene) {
   hit.addHit(x, y, w, h, () => scene.openCoach(), { tag: 'coach:card' });
 }
 
-/** 对手读数卡：VPIP / AGG / 风格 / 马脚 */
+/**
+ * 读数卡布局（纯几何，渲染与单测共用）。
+ *
+ * 纵向流式排版：标题区 → 数值行 → 风格条（可选）→ 本手统计（可选）→ 读人提示框
+ * → 底部关闭区。读人提示框吃掉剩余高度，wrapText 的 maxLines 按框高反算，
+ * 保证任意组合（有无 styleBars / oppStats、tell 多行）都不重叠、不溢出卡片。
+ * 旧实现固定 h=300 + 填满 styleBars 后 tell 框只剩 26px 高，关闭按钮与
+ * 「点空白处关闭」压在 tell 框上、多行 tell 画到卡底之外。
+ */
+function oppCardLayout(card) {
+  const DW = theme.DESIGN_W, DH = theme.DESIGN_H;
+  const w = 396, h = 360;
+  const x = (DW - w) / 2, y = (DH - h) / 2;
+  const hasBars = !!(card && card.styleBars && card.styleBars.length);
+  const hasOpp = !!(card && card.oppStats);
+  let cur = y + 90;                  // 分隔线 y+80 之后
+  const rowY = [];
+  for (let i = 0; i < 4; i++) rowY.push(cur + 8 + i * 15);
+  cur += 3 * 15 + 8;                 // 数值行块结束（最后一行落在 y+143）
+  let styleTitleY = 0;
+  const barY = [];
+  if (hasBars) {
+    // 标题与条行之间留 14px：早先只留 8px，9px 字号下「打法风格」贴着「激进度」
+    styleTitleY = cur + 14;
+    cur += 22;
+    const n = Math.min(5, card.styleBars.length);
+    for (let i = 0; i < n; i++) barY.push(cur + i * 16);   // 行距 16，9px 标签不再互相贴
+    cur += (n - 1) * 16 + 10;
+  }
+  let oppY = 0;
+  if (hasOpp) {
+    oppY = cur + 6;
+    cur += 14;
+  }
+  const footH = 44;                  // 底部关闭区：按钮 26 + 上下留白
+  const tell = {
+    x: x + 18, y: cur + 2, w: w - 36,
+    h: Math.max(44, (y + h - footH) - (cur + 2)),
+    titleY: 0, textY: 0, lineHeight: 12, maxLines: 1
+  };
+  tell.titleY = tell.y + 12;
+  tell.textY = tell.y + 26;
+  tell.maxLines = Math.max(1, Math.min(5, Math.floor((tell.h - 30) / tell.lineHeight)));
+  return {
+    w, h, x, y,
+    avatar: { x: x + 34, y: y + 34, r: 16 },
+    rowY,
+    styleTitleY,
+    barY,
+    oppY,
+    tell,
+    closeBtn: { x: x + w - 106, y: y + h - 36, w: 88, h: 26 },
+    hint: { x: x + 18, y: y + h - 12 }
+  };
+}
+
+/**
+ * 对手读数卡：VPIP / AGG / 风格 / 马脚 + 角色档案扩展（trait / desc / 风格条 / 本手统计）。
+ * 布局几何由 oppCardLayout 统一给出（360 高，428 视口内安全）；扩展字段缺失
+ * （好友房真人无档案）时自动降级只展示四行数值 + 读人提示，不抛错。
+ */
 function renderOppCard(g, hit, scene) {
   const card = scene.oppCard;
   if (!card) return;
@@ -803,16 +909,22 @@ function renderOppCard(g, hit, scene) {
   g.restore();
   hit.addHit(0, 0, DW, DH, () => scene.closeOppCard(), { tag: 'opp:mask' });
 
-  const w = 396, h = 260, x = (DW - w) / 2, y = (DH - h) / 2;
-  W.panel(g, x, y, w, h, { radius: 12, fill: C.panel, stroke: C.panelBorder });
+  const L = oppCardLayout(card);
+  const w = L.w, x = L.x, y = L.y;
+  W.panel(g, x, y, w, L.h, { radius: 12, fill: C.panel, stroke: C.panelBorder });
   const s = card.sum;
 
-  W.avatar(g, card.name, x + 34, y + 34, 16, { active: true });
-  W.text(g, card.name, x + 60, y + 26, { size: theme.font.md, weight: '700', color: C.text, maxWidth: 220 });
+  W.avatar(g, card.name, L.avatar.x, L.avatar.y, L.avatar.r, { active: true });
+  W.text(g, card.name, x + 60, y + 22, { size: theme.font.md, weight: '700', color: C.text, maxWidth: 200 });
+  // 角色档案扩展行：trait（人设标签）+ desc（描述），好友房真人回退固定文案。
+  W.text(g, card.trait || '真人', x + 60, y + 40, { size: theme.font.xs, color: C.gold, maxWidth: 300 });
+  if (card.desc) {
+    W.text(g, card.desc, x + 60, y + 54, { size: 9, color: C.dim, maxWidth: 320 });
+  }
   W.text(g, '座位 ' + card.seat + ' · 筹码 ' + card.stack + ' · ' + s.hands + ' 手样本',
-    x + 60, y + 44, { size: theme.font.xs, color: C.muted, maxWidth: 280 });
+    x + 60, y + 68, { size: theme.font.xs, color: C.muted, maxWidth: 300 });
 
-  W.divider(g, x + 18, y + 60, w - 36);
+  W.divider(g, x + 18, y + 80, w - 36);
 
   const rows = [
     ['翻前入池 VPIP', s.vpipPct],
@@ -821,25 +933,51 @@ function renderOppCard(g, hit, scene) {
     ['摊牌次数', s.showdownText]
   ];
   rows.forEach((r, i) => {
-    const ry = y + 80 + i * 22;
+    const ry = L.rowY[i];
     W.text(g, r[0], x + 20, ry, { size: theme.font.xs, color: C.muted });
     W.text(g, r[1], x + w - 20, ry, {
       size: theme.font.sm, weight: '600', color: i === 2 ? C.gold : C.text, align: 'right'
     });
   });
 
-  // 马脚结论（结论性文案用一张浅底卡片承载，和上面四行数值区分开）
-  const tw = w - 36, th = 56;
-  const tx = x + 18, ty = y + 158;
-  W.roundRect(g, tx, ty, tw, th, 8, 'rgba(232,188,106,0.08)', C.goldDim, 1);
-  W.text(g, '读人提示', tx + 10, ty + 13, { size: 9, color: C.goldDim, weight: '600' });
-  W.wrapText(g, card.tell, tx + 10, ty + 30, tw - 20, 14, {
-    size: theme.font.xs, color: C.text
+  // 风格条（botProfiles/table-view 的 buildStyleBars 产出 5 条 {label, pct}）：
+  // 数值行下方画 5 条小进度条，直观展示激进度/紧度/诈唬等；缺失时跳过。
+  if (L.barY.length) {
+    W.text(g, '打法风格', x + 20, L.styleTitleY, { size: 9, color: C.goldDim, weight: '600' });
+    const barW = w - 200;
+    card.styleBars.slice(0, 5).forEach((b, i) => {
+      const by = L.barY[i];
+      W.text(g, b.label, x + 20, by + 4, { size: 9, color: C.muted });
+      // 背景槽 + 前景填充（roundRect 简易进度条，pct 0~100 夹取）
+      W.roundRect(g, x + 64, by, barW, 7, 3, 'rgba(42,86,70,0.55)', null);
+      const pct = Math.max(0, Math.min(100, Number(b.pct) || 0));
+      if (pct > 0) {
+        W.roundRect(g, x + 64, by, Math.max(3, barW * pct / 100), 7, 3, C.gold, null);
+      }
+      W.text(g, String(pct) + '%', x + 64 + barW + 8, by + 4, { size: 9, color: C.dim });
+    });
+  }
+
+  // 本手统计（styleAnalyzer.analyzeOpponent 产出：入池是/否 + 翻后激进度）
+  if (card.oppStats) {
+    const os = card.oppStats;
+    W.text(g, '本手：入池 ' + (os.vpipText || '—') + ' · 翻后 ' + (os.aggText || '—'),
+      x + 20, L.oppY, { size: 9, color: C.muted });
+  }
+
+  // 马脚结论（结论性文案用一张浅底卡片承载，和上面数值区分开）。
+  // tell 可能含档案 tellHints 的多行内容（table.js 拼接），wrapText 支持换行；
+  // maxLines 由布局按剩余高度算好，超出的行被截断，不会画到卡底之外。
+  const T = L.tell;
+  W.roundRect(g, T.x, T.y, T.w, T.h, 8, 'rgba(232,188,106,0.08)', C.goldDim, 1);
+  W.text(g, '读人提示', T.x + 10, T.titleY, { size: 9, color: C.goldDim, weight: '600' });
+  W.wrapText(g, card.tell, T.x + 10, T.textY, T.w - 20, T.lineHeight, {
+    size: theme.font.xs, color: C.text, maxLines: T.maxLines
   });
 
-  W.text(g, '点空白处关闭', x + 18, y + h - 8, { size: 9, color: C.dim });
+  W.text(g, '点空白处关闭', L.hint.x, L.hint.y, { size: 9, color: C.dim });
   W.button(g, hit, {
-    x: x + w - 106, y: y + h - 36, w: 88, h: 26,
+    x: L.closeBtn.x, y: L.closeBtn.y, w: L.closeBtn.w, h: L.closeBtn.h,
     label: '关闭', variant: 'primary', fontSize: theme.font.xs,
     onClick: () => scene.closeOppCard()
   });
@@ -890,5 +1028,6 @@ function renderCoachModal(g, hit, scene) {
 
 module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
-  actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD
+  actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
+  oppCardLayout
 };

@@ -45,27 +45,32 @@ function text(g, str, x, y, opts) {
 function wrapText(g, str, x, y, maxWidth, lineHeight, opts) {
   const s = String(str == null ? '' : str);
   const o = opts || {};
+  const maxLines = o.maxLines || 0;
   g.save();
   g.font = `${o.weight || '400'} ${o.size || theme.font.md}px ${theme.font.family}`;
   const chars = Array.from(s);
   let line = '';
   let cy = y;
   let count = 0;
+  // 统一的「行满即截断」：maxLines 为 0/缺省时保持原有不截断行为。
+  // 旧实现只在自动折行分支检查 maxLines，显式 '\n' 分支绕过了上限——
+  // 多行文案（如读数卡「滚动结论 + 马脚提示」）会一路画到卡片外。
   for (let i = 0; i < chars.length; i++) {
     if (chars[i] === '\n') {
       text(g, line, x, cy, o);
       line = '';
-      cy += lineHeight;
       count++;
+      cy += lineHeight;
+      if (maxLines && count >= maxLines) { g.restore(); return cy; }
       continue;
     }
     const next = line + chars[i];
     if (g.measureText(next).width > maxWidth && line) {
       text(g, line, x, cy, o);
-      line = chars[i];
-      cy += lineHeight;
       count++;
-      if (o.maxLines && count >= o.maxLines) { g.restore(); return cy; }
+      cy += lineHeight;
+      if (maxLines && count >= maxLines) { g.restore(); return cy; }
+      line = chars[i];
     } else {
       line = next;
     }
@@ -94,7 +99,11 @@ function button(g, input, o) {
     color: fg, size: o.fontSize || theme.font.md, weight: o.weight || '600', align: 'center'
   });
   if (!disabled && o.onClick) {
-    input.addHit(o.x, o.y, o.w, h, o.onClick, { tag: o.tag || ('btn:' + o.label) });
+    // 自定义 tag（如题目页的 puzzle:answer）不吞掉 btn:<label>：两条命中区共用同一个
+    // onClick，派发时只取最后一条命中区，所以点一次仍只触发一次。
+    const labelTag = 'btn:' + o.label;
+    input.addHit(o.x, o.y, o.w, h, o.onClick, { tag: o.tag || labelTag });
+    if (o.tag && o.tag !== labelTag) input.addHit(o.x, o.y, o.w, h, o.onClick, { tag: labelTag });
   }
 }
 
