@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.1',
-  desc: '修复好友房 SNG 开局座位与推进卡死 + 涨盲间隔自定义 + 房间列表分页',
+  version: '0.5.2',
+  desc: '等待室「我」分区 + 加注面板让开底池 + 读数卡行距重排',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

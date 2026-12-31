@@ -712,10 +712,17 @@ class TableScene extends Scene {
         }
       });
     } catch (e) { /* 云端不可用时退回 waitSeats 计数 */ }
-    let occupied = Object.keys(humanSeats).length + this.bots;
-    if (occupied <= 1) {
-      occupied = (this.waitSeats || []).filter(s => s && s.occupied !== false && !s.empty).length;
-    }
+    // 云端 poll 失败/尚未落地时，等待室里已合并过的真人行仍是权威线索：把在座真人
+    // 补进 humanSeats。否则会出现「闸门按 waitSeats 的人数通过、建局却只把我算在座」
+    // ——startHand 报人数不足，普通玩法直接判本桌结束，SNG 则退回等待室白折腾一趟。
+    (this.waitSeats || []).forEach(row => {
+      const s = Number(row && row.seat);
+      if (s > 0 && s < this.seatCount && row.occupied !== false && !row.empty && !row.isBot) {
+        humanSeats[s] = true;
+        if (!names[s]) names[s] = row.name || ('好友' + s);
+      }
+    });
+    const occupied = Object.keys(humanSeats).length + this.bots;
     if (occupied < 2) {
       this.router.toast('至少 2 人才能开始');
       return;

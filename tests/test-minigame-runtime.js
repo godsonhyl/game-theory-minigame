@@ -722,6 +722,7 @@ const L2 = oppCardLayout({});              // 好友房真人：无风格条 / �
 ok(L.h === 360 && L.y === 34 && L.y + L.h === 394 && L.y + L.h <= 428, '读数卡 360 高、在 428 视口内');
 ok(L.tell.y + L.tell.h <= L.closeBtn.y, '读数卡：读人提示框底边不低于关闭按钮顶边（不重叠）');
 ok(L.tell.maxLines >= 2, '读数卡：读人提示至少容纳 2 行（有风格条/本手统计时）');
+ok(L.tell.maxLines >= 3, '读数卡：本手统计并入风格标题行后，读人提示可容 3 行');
 ok(L.closeBtn.y + L.closeBtn.h <= L.y + L.h, '读数卡：关闭按钮在卡片内');
 ok(L.hint.y >= L.closeBtn.y && L.hint.y <= L.y + L.h, '读数卡：「点空白处关闭」位于底部关闭区且在卡片内');
 ok(L.tell.y + 30 + L.tell.maxLines * L.tell.lineHeight <= L.tell.y + L.tell.h,
@@ -729,7 +730,8 @@ ok(L.tell.y + 30 + L.tell.maxLines * L.tell.lineHeight <= L.tell.y + L.tell.h,
 ok(L2.tell.y < L.tell.y && L2.tell.y + L2.tell.h <= L2.closeBtn.y,
   '读数卡降级布局（无风格条）：提示框更靠上且仍不与按钮重叠');
 ok(L.rowY[0] > L.y + 80 && L.rowY[3] < L.barY[0], '读数卡：数值行在分隔线下、风格条上方');
-ok(L.oppY > L.barY[4] && L.oppY < L.tell.y, '读数卡：本手统计在风格条与读人提示之间');
+ok(L.oppY === L.styleTitleY && L.oppY < L.tell.y,
+  '读数卡：本手统计与「打法风格」同基线（左标题右数据），且在读人提示之上');
 // 实际渲染一次（长 tell 多行，验证 wrapText maxLines 截断不抛错）
 const cardT = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 6 });
 cardT.startGame();
@@ -872,7 +874,7 @@ oppT.closeOppCard();
   // 20.4 加注面板：不遮公共牌/底池，也不压行动栏
   ok(RAISE_PANEL.y > BOARD.y + BOARD.h, '加注面板上沿在公共牌下沿之下（公共牌仍可见）');
   ok(RAISE_PANEL.y > 232 + 9, '加注面板上沿在底池胶囊之下（底池仍可见）');
-  ok(RAISE_PANEL.y + RAISE_PANEL.h <= 374, '加注面板下沿不压行动栏（y=378）');
+  ok(RAISE_PANEL.y + RAISE_PANEL.h <= 376, '加注面板下沿不压行动栏（按钮 378 起，留 2px 缝）');
   ok(RAISE_PANEL.w === 420, '加注面板宽度仍容得下 6~7 档预设');
   // 20.5 我的底牌在面板内留边（右侧 10px 外边距，名字区不被挤）
   ok(SEAT.meW - (SEAT.meCardW * 2 + 4 + 10) >= 70, '我的底牌占位不挤掉名字区（剩余 ' +
@@ -1144,6 +1146,21 @@ pollT._pollFriend().then(async () => {
   blindHome.router.prompt = () => Promise.resolve(null);
   await blindHome._createRoom();
   ok(createdArgs === null, '取消自定义涨盲不建房');
+
+  // 小数分钟要按分钟读，不能被 strip 成「15 分钟」
+  createdArgs = null;
+  bi = 0;
+  blindHome.router.actionSheet = () => Promise.resolve([2, 1][bi++]);
+  blindHome.router.prompt = () => Promise.resolve('3.5');
+  await blindHome._createRoom();
+  ok(createdArgs && createdArgs[4] === 210, '3.5 分钟涨盲 → 210 秒（小数不被误读成整数）');
+
+  createdArgs = null;
+  bi = 0;
+  blindHome.router.actionSheet = () => Promise.resolve([2, 1][bi++]);
+  blindHome.router.prompt = () => Promise.resolve('2分钟');
+  await blindHome._createRoom();
+  ok(createdArgs && createdArgs[4] === 120, '带单位的手输「2分钟」也能识别');
   auth22.createRoom = savedCreateRoom;
   blindHome.router.prompt = savedPrompt22;
   blindHome.router.actionSheet = savedSheet22;
@@ -1157,6 +1174,20 @@ pollT._pollFriend().then(async () => {
   rebuildT.startGame({ humanSeats: { 0: true, 1: true } });
   ok(rebuildT.game !== oldGame && rebuildT.game.seatOf(1).sittingOut !== true,
     '带在线座位表开局时重建 game，好友不被误标空位');
+
+  // 云端 poll 失败时退回 waitSeats 的真人行：不能只把我算在座
+  const fbT = mgr.push(TableScene, { mode: 'friend', room: '666669', host: true, max: 6 });
+  fbT._pollFriend = async () => {};
+  fbT.bots = 0;
+  fbT._buildWaitSeats();
+  fbT.waitSeats[2] = { seat: 2, name: '苏晴', isMe: false, isBot: false, occupied: true, ready: true, empty: false };
+  const roomSyncFb = require('../logic/utils/room-sync');
+  const savedPollFb = roomSyncFb.poll;
+  roomSyncFb.poll = async () => { throw new Error('云端不可用'); };
+  await fbT.startFriendGame();
+  roomSyncFb.poll = savedPollFb;
+  ok(fbT.game && fbT.game.seatOf(2) && fbT.game.seatOf(2).isHuman && fbT.game.seatOf(2).sittingOut !== true,
+    'poll 失败时按 waitSeats 真人行建局，好友仍算在座');
 
   // startHand 失败（人数不足）退回等待室，不写 SNG 名次、不误结算
   const failT = mgr.push(TableScene, { mode: 'friend', room: '666668', host: true, max: 6, sng: true, blindSec: 60 });

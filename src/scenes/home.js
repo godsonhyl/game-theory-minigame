@@ -112,7 +112,8 @@ class HomeScene extends Scene {
       // 取消返回 null 直接不建房；非法输入给提示后返回，不默默套默认值。
       const raw = await this.router.prompt('SNG 涨盲间隔', '3', '输入涨盲分钟数（1~10）', 4);
       if (raw == null) return;
-      const mins = Number(String(raw).replace(/[^\d]/g, ''));
+      // 只保留数字与小数点：手输「3」「3.5」「3分钟」都能认，且不会把 1.5 误读成 15
+      const mins = Number(String(raw).replace(/[^\d.]/g, ''));
       if (!isFinite(mins) || mins < 1 || mins > 10) {
         this.router.toast('请输入 1~10 之间的分钟数');
         return;

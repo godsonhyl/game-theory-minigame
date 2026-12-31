@@ -98,7 +98,7 @@ function actionPillRect(pos, isMe, lw) {
 }
 
 /** 加注面板外框（渲染与测试共用）：压在底池/公共牌之下、行动栏之上。 */
-const RAISE_PANEL = { w: 420, h: 126, y: 248 };
+const RAISE_PANEL = { w: 420, h: 117, y: 259 };
 
 /**
  * 好友房空位：只画一个虚线感（低透明度描边）的空座位槽 + 「空位」字，
@@ -622,8 +622,9 @@ function renderRaisePanel(g, hit, scene) {
   g.fillStyle = 'rgba(4,10,8,0.55)';
   g.fillRect(0, 46, theme.DESIGN_W, 330);
   g.restore();
-  // 面板 420×126，y 248..374：压在底池（232）与公共牌（到 226）之下、行动栏（378）之上，
-  // 加注时底池/公共牌/四个动作按钮全都还看得见，只有我自己的座位面板被面板接管。
+  // 面板 420×117，y 259..376：顶边让开底池胶囊（232..258，原来 248 会把底池切掉半行），
+  // 底边停在行动栏（378）上沿。加注时底池/公共牌/四个动作按钮全都看得见，只有我自己的
+  // 座位面板被面板接管（自己的牌搬到面板头部右侧）。
   // 选档行要放 6~7 档（翻前 BB 语言 / 翻后池比例语言），宽度必须给足 420。
   const x = CX - RAISE_PANEL.w / 2, y = RAISE_PANEL.y, w = RAISE_PANEL.w, h = RAISE_PANEL.h;
   W.panel(g, x, y, w, h, { fill: '#0c1d18', stroke: C.gold, lineWidth: 2 });
@@ -655,38 +656,32 @@ function renderRaisePanel(g, hit, scene) {
   const bw = Math.floor((innerW - gap * (n - 1)) / n);
   presets.forEach((p, i) => {
     W.button(g, hit, {
-      x: innerX + i * (bw + gap), y: y + 50, w: bw, h: 24, label: p.t,
+      x: innerX + i * (bw + gap), y: y + 48, w: bw, h: 24, label: p.t,
       fontSize: 9, variant: 'gold', onClick: () => scene.onPresetTap && scene.onPresetTap(p.k)
     });
   });
 
   // 第三行：±20 / 取消 / 确认加注（12+66+6+66+6+84+6+162+12 = 420）
   W.button(g, hit, {
-    x: x + 12, y: y + 80, w: 66, h: 26, label: '− 20', fontSize: theme.font.sm,
+    x: x + 12, y: y + 78, w: 66, h: 26, label: '− 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo - 20)
   });
   W.button(g, hit, {
-    x: x + 84, y: y + 80, w: 66, h: 26, label: '+ 20', fontSize: theme.font.sm,
+    x: x + 84, y: y + 78, w: 66, h: 26, label: '+ 20', fontSize: theme.font.sm,
     onClick: () => scene.setRaiseTo(scene.raiseTo + 20)
   });
   W.button(g, hit, {
-    x: x + 156, y: y + 80, w: 84, h: 26, label: '取消', fontSize: theme.font.sm,
+    x: x + 156, y: y + 78, w: 84, h: 26, label: '取消', fontSize: theme.font.sm,
     onClick: () => { scene.raiseOpen = false; }
   });
   W.button(g, hit, {
-    x: x + 246, y: y + 80, w: 162, h: 26, label: '确认加注', fontSize: theme.font.sm,
+    x: x + 246, y: y + 78, w: 162, h: 26, label: '确认加注', fontSize: theme.font.sm,
     variant: 'primary', onClick: () => scene.act('raise', scene.raiseTo)
   });
 
-  // 底部提示行：池大小 / 需跟注 / 池比（与跟注按钮同源 toCall，纯算术）
-  const pot = scene.game.potTotal ? scene.game.potTotal() : 0;
-  const ratio = legal.toCall > 0 ? Math.round(legal.toCall / Math.max(1, pot + legal.toCall) * 100) : 0;
-  W.text(g, legal.toCall > 0 ? `池 ${pot} · 需跟注 ${legal.toCall} · 池比 ${ratio}%` : `池 ${pot} · 无需跟注`,
-    CX, y + 112, {
-      size: theme.font.xs,
-      color: legal.toCall > 0 && ratio >= 34 ? C.orange : C.muted,
-      align: 'center'
-    });
+  // 底部不再放「池 / 需跟注 / 池比」提示行：面板底边到 376、行动栏 378 起，
+  // 那一行会被按钮压掉半截。池与需跟注在桌面上本来就有（底池胶囊 + 行动栏提示），
+  // 加注时不需要重复一遍。
 }
 
 function renderWaiting(g, hit, scene) {
@@ -731,24 +726,49 @@ function renderWaiting(g, hit, scene) {
       CX, y + 54, { size: theme.font.sm, color: C.muted, align: 'center' });
   }
 
-  const seats = scene.waitSeats || [];
-  // 座位列表按人数自适应行距：9 人桌 5 行时压缩到 24，保证最后一排不压到按钮
-  const rows = Math.max(1, Math.ceil(seats.length / 2));
-  const rowStep = Math.min(28, Math.floor((120 - 24) / Math.max(1, rows - 1)));
-  seats.forEach((s, i) => {
-    const col = i % 2;
-    const row = Math.floor(i / 2);
-    const sx = x + 24 + col * 194;
-    const sy = y + 112 + row * rowStep;
-    W.panel(g, sx, sy, 178, 24, { radius: 6, fill: C.panelLight });
-    const name = s.name || '';
-    W.text(g, `${name}${s.isMe ? '（我）' : ''}`, sx + 10, sy + 12, { size: theme.font.xs });
+  const seats = (scene.waitSeats || []).filter(Boolean);
+  // 分区布局：座位 0（我）单独一行，其余玩家在所有位上对齐成两列网格。
+  // 原来「你（我）」只是两列网格的第一格，9 人桌时缩在左上角、和别人视觉同权，
+  // 第一眼找不到自己、也看不出「我」和好友的区别。
+  const mine = seats.filter(s => s.isMe)[0] || null;
+  const others = seats.filter(s => !s.isMe);
+  // 其余座位：两列等宽，行距按行数压缩，保证 9 人桌 4 行也不压到下方按钮
+  const gridRows = Math.max(1, Math.ceil(others.length / 2));
+  const cellH = 22;
+  const rowStep = gridRows > 1 ? Math.min(24, Math.floor((86 - cellH) / (gridRows - 1))) : 0;
+  // 整块（我那一行 + 分隔线 + 网格）在「副标题下沿 ~ 按钮上沿」之间垂直居中：
+  // 硬编码起点会让 9 人桌的两行内容贴着顶端、下方空一大块，看着像没排完。
+  const blockH = 40 + (gridRows - 1) * rowStep + cellH;
+  const listMinTop = scene.mode === 'friend' ? y + 100 : y + 70;
+  const listMaxBottom = y + 228;
+  const listTop = listMinTop + Math.max(0, Math.floor((listMaxBottom - listMinTop - blockH) / 2));
+
+  if (mine) {
+    const myOcc = mine.occupied !== undefined ? !!mine.occupied : !mine.empty;
+    const myReady = myOcc && (mine.ready || mine.isMe);
+    W.panel(g, x + 24, listTop, 372, 26, { radius: 6, fill: C.panelLight, stroke: C.gold });
+    W.text(g, `${mine.name || '你'}（我）`, x + 36, listTop + 13, {
+      size: theme.font.sm, weight: '700', color: C.gold
+    });
+    W.text(g, myReady ? '已准备' : (myOcc ? '等待中' : '空位'), x + 386, listTop + 13, {
+      size: theme.font.xs, color: myReady ? C.green : C.dim, align: 'right'
+    });
+    W.divider(g, x + 24, listTop + 32, 372, C.goldDim);
+  }
+
+  // 其余座位：两列等宽、行距按行数压缩，保证 9 人桌 4 行也不压到下方按钮
+  const gridTop = listTop + 40;
+  others.forEach((s, i) => {
+    const sx = x + 24 + (i % 2) * 194;
+    const sy = gridTop + Math.floor(i / 2) * rowStep;
+    W.panel(g, sx, sy, 178, cellH, { radius: 6, fill: C.panelLight });
+    W.text(g, s.name || '', sx + 10, sy + 11, { size: theme.font.xs });
     // 兼容两种布局对象（_buildWaitSeats 带 empty、buildWaitLayout 带 occupied）：
     // 空位显示「空位」，已占座按 ready/isBot/普通三类显示状态文案与配色。
     const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
     const statusText = !occupied ? '空位'
       : (s.ready ? '已准备' : (s.isBot ? '机器人' : '等待中'));
-    W.text(g, statusText, sx + 168, sy + 12, {
+    W.text(g, statusText, sx + 168, sy + 11, {
       size: theme.font.xs,
       color: !occupied ? C.dim : (s.ready ? C.green : (s.isBot ? C.goldDim : C.dim)),
       align: 'right'
@@ -1000,17 +1020,23 @@ function oppCardLayout(card) {
   let styleTitleY = 0;
   const barY = [];
   if (hasBars) {
-    // 标题与条行之间留 14px：早先只留 8px，9px 字号下「打法风格」贴着「激进度」
-    styleTitleY = cur + 14;
+    // 标题与条行之间留 12px：9px 字号下「打法风格」才不会贴着「激进度」
+    styleTitleY = cur + 10;
     cur += 22;
     const n = Math.min(5, card.styleBars.length);
     for (let i = 0; i < n; i++) barY.push(cur + i * 16);   // 行距 16，9px 标签不再互相贴
     cur += (n - 1) * 16 + 10;
   }
+  // 本手统计不再单独占一行：和「打法风格」同一行右侧对齐（左标题右数据），
+  // 省下的 14px 全部让给读人提示框——原来 tell 只剩 2 行，两句马脚被挤在一起。
   let oppY = 0;
   if (hasOpp) {
-    oppY = cur + 6;
-    cur += 14;
+    if (hasBars) {
+      oppY = styleTitleY;                // 借「打法风格」那一行的右侧
+    } else {
+      oppY = cur + 10;                   // 没有风格条时才独占一行
+      cur += 16;
+    }
   }
   const footH = 44;                  // 底部关闭区：按钮 26 + 上下留白
   const tell = {
@@ -1019,8 +1045,8 @@ function oppCardLayout(card) {
     titleY: 0, textY: 0, lineHeight: 12, maxLines: 1
   };
   tell.titleY = tell.y + 12;
-  tell.textY = tell.y + 26;
-  tell.maxLines = Math.max(1, Math.min(5, Math.floor((tell.h - 30) / tell.lineHeight)));
+  tell.textY = tell.y + 28;
+  tell.maxLines = Math.max(1, Math.min(5, Math.floor((tell.h - 32) / tell.lineHeight)));
   return {
     w, h, x, y,
     avatar: { x: x + 34, y: y + 34, r: 16 },
@@ -1098,11 +1124,11 @@ function renderOppCard(g, hit, scene) {
     });
   }
 
-  // 本手统计（styleAnalyzer.analyzeOpponent 产出：入池是/否 + 翻后激进度）
+  // 本手统计：与「打法风格」同一行的右侧（左标题 / 右数据），不再单独占一行
   if (card.oppStats) {
     const os = card.oppStats;
-    W.text(g, '本手：入池 ' + (os.vpipText || '—') + ' · 翻后 ' + (os.aggText || '—'),
-      x + 20, L.oppY, { size: 9, color: C.muted });
+    W.text(g, '本手 入池 ' + (os.vpipText || '—') + ' · ' + (os.aggText || '—'),
+      x + w - 20, L.oppY, { size: 9, color: C.muted, align: 'right' });
   }
 
   // 马脚结论（结论性文案用一张浅底卡片承载，和上面数值区分开）。

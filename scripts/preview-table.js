@@ -505,6 +505,15 @@ function main() {
   ageActions(g10);
   render('10-friend-sng', s10.scene, outDir);
 
+  // 11) SNG 等待室（9 人）：「我」单独一行 + 其他玩家两列对齐（真机截图那个场面）
+  const g11 = newGame(9, { seed: 71 });
+  const wait11 = ['你', '林小满', '陈默', '苏晴', '赵岩', '周叙', '顾清', '沈舟', '陆离']
+    .map((nm, i) => ({
+      seat: i, name: nm, isMe: i === 0, isBot: false, occupied: true, ready: true, empty: false
+    }));
+  const s11 = makeScene(g11, { mode: 'sng', phase: 'waiting', waitSeats: wait11, sngMode: true, blindSec: 180 });
+  render('11-sng-waiting', s11.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 
