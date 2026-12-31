@@ -91,6 +91,11 @@ const purgeSrc = (apiFnSrc.match(/async function rpcPurgeRoom[\s\S]*?\n}/) || ['
 ok(purgeSrc.indexOf('C.seat') >= 0, 'rpcPurgeRoom 连带清 poker_room_seats 座位行（不留幽灵座位）');
 ok(/Math\.min\(\s*600/.test(apiFnSrc), 'rpcCreateRoom 对 p_dur 夹取 0..600 分钟上限（防超大时长占房）');
 ok(apiFnSrc.indexOf('.skip(') >= 0, 'getAll 用 .skip() 分页取全量（单次 limit(1000) 超 1000 行会静默截断）');
+// 事务内房号冲突以 bizFail({__retry:true}) 跳出，runTx 会把 biz 还原成返回值；
+// 必须在返回值上判定 continue 换号，否则 __retry 会漏给客户端且不重试。
+const createRoomSrc = (apiFnSrc.match(/async function rpcCreateRoom[\s\S]*?\n}/) || [''])[0];
+ok(/if\s*\(res\s*&&\s*res\.__retry\)\s*continue/.test(createRoomSrc),
+  'rpcCreateRoom 事务内房号冲突走返回值 __retry 换号重试（不把内部标记漏给客户端）');
 console.log('云函数          : pokerApi + cloudbase_auth 检查完毕');
 
 /* ---- 隐私清单（比对源：仓库夹具） ---- */

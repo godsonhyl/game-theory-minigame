@@ -374,7 +374,9 @@ async function rpcCreateRoom(uid, p) {
     // 历史房间行是自动 _id（事务内探不到），这道预查同时兜住历史行。
     if (await findOne(C.room, { room_no: roomNo })) continue;
     try {
-      return await runTx(async t => {
+      // runTx 会把 bizFail 还原为返回值（不抛异常），所以 __retry 必须从返回值上
+      // 判定并 continue 换号；否则内部标记会原样返回给客户端、重试分支永不触发。
+      const res = await runTx(async t => {
         // 事务内重读余额：只信事务快照（事务外读值可能已被并发扣空）
         const prof = await txnGet(t, C.profile, profile._id);
         if (!prof) throw bizFail({ ok: false, reason: '档案不存在' });
@@ -384,7 +386,7 @@ async function rpcCreateRoom(uid, p) {
         if (await txnGet(t, C.room, roomId)) throw bizFail({ ok: false, __retry: true });
         // 同 uid 同 token 已有扣卡流水（与幂等口径一致）→ 这个号已被账务占过，换号
         if (await txnGet(t, C.ledger, ledgerDocId(uid, roomNo))) {
-          throw bizFail({ ok: false, reason: '房间号冲突' });
+          throw bizFail({ ok: false, __retry: true });
         }
         const next = cur - 1;
         const roomDoc = {
@@ -404,9 +406,10 @@ async function rpcCreateRoom(uid, p) {
           game_mode: gameMode, blind_up_sec: blindUpSec
         };
       });
+      if (res && res.__retry) continue;
+      return res;
     } catch (e) {
-      // 只有 __retry 标记的「事务内房号被抢先」才换号重试；余额不足是 bizFail
-      // 返回值（runTx 收网）不会到这；其它异常原样上抛由 exports.main 统一收网
+      // 兼容 SDK 未走 runTx 收网、直接透传 biz 异常的情况；其它异常原样上抛
       if (e && ((e.biz && e.biz.__retry) || (e.cause && e.cause.biz && e.cause.biz.__retry))) continue;
       throw e;
     }
