@@ -7,6 +7,7 @@
     "pack": "node pack.js",
     "upload": "node upload.js",
     "preview": "node upload.js --preview",
+    "preview:table": "node scripts/preview-table.js",
     "test": "node tests/test-core.js && node tests/test-minigame-runtime.js && node tests/test-cards.js && node tests/test-cloud-integration.js && node tests/test-room-sync.js && node tests/test-opponent-stats.js && node tests/test-sdk-load.js && node tests/test-store-seat-gap.js && node tests/test-highlights.js && node scripts/check-js-syntax.js && node scripts/check-minigame.js && node scripts/check-pack-rules.js && node scripts/check-cloud-migration.js",
     "test:engine": "node tests/test-core.js",
     "test:runtime": "node tests/test-minigame-runtime.js",

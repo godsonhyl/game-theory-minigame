@@ -81,6 +81,7 @@ class TableScene extends Scene {
     this.sittingOut = false;
     this.buyTotal = this.buyIn;
     this.summary = null;
+    this.leaving = false;     // 离房流程中（避免 beforeBack 重复弹确认）
     // 高光：连胜计数 + 本手高光（结算面板/飘字用）
     this.winStreak = 0;
     this.highlight = null;
@@ -624,7 +625,7 @@ class TableScene extends Scene {
     progressStore.save({
       mode: this.mode,
       level: this.level || 'normal',
-      max: this.maxPlayers || this.seatCount,
+      max: this.seatCount,
       seatCount: this.seatCount,
       buyIn: this.buyIn,
       sb: this.sb,
@@ -896,7 +897,8 @@ class TableScene extends Scene {
       ? `我在德州扑克小游戏赢了 ${s.net} 筹码（${s.hands} 手 · ${s.style}）`
       : `德州扑克小游戏：${s.hands} 手，盈亏 ${s.net}（${s.style}），来一局？`;
     if (typeof wx !== 'undefined' && wx.shareAppMessage) {
-      wx.shareAppMessage({ title, imageUrl: '' });
+      // 不传 imageUrl：空串不是合法图片路径，交给平台用当前画面截图
+      wx.shareAppMessage({ title });
       this.router.toast('已唤起分享');
     } else {
       this.router.toast('当前环境不支持分享');
@@ -932,6 +934,9 @@ class TableScene extends Scene {
   }
 
   async leaveRoom() {
+    // 主动离房标记：leaveRoom → router.back() 会再次进 beforeBack()，若不加这个
+    // 闸门，「离开房间」确认框会无限重弹、永远退不出去（离房链是 back 里套 back）。
+    this.leaving = true;
     this._clearTimers();
     try { await roomSync.leave(this.room); } catch (e) { console.error('[table] 离房失败', e && e.message); }
     this.router.back();
@@ -939,6 +944,7 @@ class TableScene extends Scene {
 
   /** 返回拦截：好友房需清理云端座位，进行中的牌局需确认 */
   beforeBack() {
+    if (this.leaving) return true;                   // 已在离房流程里，别再弹确认
     if (this.mode !== 'friend' || this.destroyed) return true;
     if (!this.game) { this.leaveRoom(); return false; }
     this.router.confirm('离开房间', '离开后本次牌局进度将不会保留，确定离开吗？', '离开')

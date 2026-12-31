@@ -18,7 +18,23 @@ class HomeScene extends Scene {
   onEnter(params) {
     super.onEnter(params);
     this.myRooms = [];
+    this._refreshLocal();
     this._loadRooms();
+  }
+
+  /** 从牌桌/复盘页返回时刷新本地派生数据（进度存档、复盘条数） */
+  onResume() {
+    this._refreshLocal();
+  }
+
+  /**
+   * 首页是逐帧重绘的，wx.getStorageSync 是同步调用的本地 IO：
+   * 放在 draw 里等于每帧读一次存储（小白条卡顿的来源）。缓存到生命周期钩子里，
+   * 只在进页面/返回时刷新。
+   */
+  _refreshLocal() {
+    this.progress = progressStore.load();
+    this.replayCount = (replayStore.listAll() || []).length;
   }
 
   async _loadRooms() {
@@ -214,7 +230,7 @@ class HomeScene extends Scene {
     // 「快速开局」的位置留给「继续牌局」（有未打完的本地进度时）——
     // 不新增第 7 个按钮（左栏 166+6*39=400 已顶到面板底边），而是复用这一格：
     // 有进度 = 继续上次的筹码与手数，无进度 = 一键入桌。
-    const prog = progressStore.load();
+    const prog = this.progress;
     const buttons = [
       { label: 'AI 对战', sub: '选择难度 · 边池 / 牌力分析', variant: 'primary', act: () => this._aiMode() },
       prog
@@ -229,7 +245,7 @@ class HomeScene extends Scene {
         const { ProfileScene } = require('./profile');
         r.push(ProfileScene);
       } },
-      { label: '对局复盘', sub: (replayStore.listAll().length) + ' 局本地存档', variant: 'ghost', act: () => {
+      { label: '对局复盘', sub: (this.replayCount || 0) + ' 局本地存档', variant: 'ghost', act: () => {
         const { ReplayScene } = require('./replay');
         r.push(ReplayScene);
       } }

@@ -1,0 +1,454 @@
+/**
+ * 牌桌视觉预览：把真实的 widgets/table-render 绘制指令录成 SVG，再用本地 Chrome 截成 PNG。
+ *
+ * 用途：UI 调整时肉眼校验（小游戏真机不方便每改一次就上传），也可作为视觉回归基线。
+ *   node scripts/preview-table.js                # 输出到 docs/preview/*.png
+ *   node scripts/preview-table.js --out tmp/ui   # 指定输出目录
+ *   node scripts/preview-table.js --scale 1      # 1x（默认 2x）
+ *
+ * 只依赖 node 内置模块 + 本机 Chrome/Edge，不进包、不参与 minigame 运行时。
+ */
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+const theme = require(path.join(ROOT, 'src/runtime/theme.js'));
+const W = require(path.join(ROOT, 'src/ui/widgets.js'));
+const R = require(path.join(ROOT, 'src/ui/table-render.js'));
+const P = require(path.join(ROOT, 'logic/core/poker-core.js'));
+
+// ───────────────────────── Canvas2D → SVG 录制器 ─────────────────────────
+const FONT_RE = /^(\d+(?:\.\d+)?)px/;
+
+function esc(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** 粗略字宽估计：CJK/全角≈1em，数字与空格≈0.55em，大写/符号≈0.62em */
+function estWidth(str, size) {
+  let w = 0;
+  for (const ch of String(str)) {
+    const code = ch.codePointAt(0);
+    if (code > 0x2e80) w += 1.0;
+    else if (ch === ' ') w += 0.3;
+    else if (/[0-9]/.test(ch)) w += 0.56;
+    else if (/[A-Z]/.test(ch)) w += 0.66;
+    else if (/[a-z]/.test(ch)) w += 0.54;
+    else w += 0.62;
+  }
+  return w * size;
+}
+
+class Recorder {
+  constructor() {
+    this.parts = [];
+    this.defs = [];
+    this.stack = [];
+    this.d = [];
+    this.fillStyle = '#000000';
+    this.strokeStyle = '#000000';
+    this.lineWidth = 1;
+    this.font = `10px ${theme.font.family}`;
+    this.textAlign = 'left';
+    this.textBaseline = 'middle';
+    this.globalAlpha = 1;
+    this.fontSize = 10;
+    this.gradSeq = 0;
+  }
+
+  // 状态栈
+  save() {
+    this.stack.push({
+      fillStyle: this.fillStyle, strokeStyle: this.strokeStyle, lineWidth: this.lineWidth,
+      font: this.font, fontSize: this.fontSize, textAlign: this.textAlign,
+      textBaseline: this.textBaseline, globalAlpha: this.globalAlpha
+    });
+  }
+
+  restore() {
+    const s = this.stack.pop();
+    if (s) Object.assign(this, s);
+  }
+
+  set font(v) {
+    this._font = v;
+    const m = FONT_RE.exec(String(v));
+    this.fontSize = m ? parseFloat(m[1]) : 12;
+    this._weight = /(\d00|bold)/.test(String(v)) ? '600' : '400';
+  }
+
+  get font() { return this._font || `10px ${theme.font.family}`; }
+
+  // 路径
+  beginPath() { this.d = []; }
+
+  moveTo(x, y) { this.d.push(`M ${round(x)} ${round(y)}`); }
+
+  lineTo(x, y) { this.d.push(`L ${round(x)} ${round(y)}`); }
+
+  closePath() { this.d.push('Z'); }
+
+  /** 用折线近似圆弧；紧接在当前子路径后（否则填充轮廓会断成多段） */
+  arc(cx, cy, r, a0, a1, ccw) {
+    const steps = Math.max(8, Math.ceil(Math.abs(a1 - a0) / (Math.PI / 24)));
+    if (ccw) { const t = a0; a0 = a1; a1 = t; }
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + (a1 - a0) * (i / steps);
+      this._point(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+    }
+  }
+
+  ellipse(cx, cy, rx, ry, rot, a0, a1) {
+    const steps = 64;
+    for (let i = 0; i <= steps; i++) {
+      const a = a0 + (a1 - a0) * (i / steps);
+      this._point(cx + Math.cos(a) * rx, cy + Math.sin(a) * ry);
+    }
+  }
+
+  /** 追加一个点：子路径已闭合或还没开始时用 M，否则接 L */
+  _point(x, y) {
+    const last = this.d[this.d.length - 1];
+    const fresh = !last || last === 'Z';
+    this.d.push(`${fresh ? 'M' : 'L'} ${round(x)} ${round(y)}`);
+  }
+
+  /** 圆角：按 Canvas arcTo 语义取切点后连弧 */
+  arcTo(x1, y1, x2, y2, r) {
+    const last = this._lastPoint();
+    if (!last) { this.moveTo(x1, y1); return; }
+    const [px, py] = last;
+    const v1 = [x1 - px, y1 - py];
+    const v2 = [x2 - x1, y2 - y1];
+    const l1 = Math.hypot(v1[0], v1[1]);
+    const l2 = Math.hypot(v2[0], v2[1]);
+    if (!l1 || !l2 || !r) { this.lineTo(x1, y1); return; }
+    const u1 = [v1[0] / l1, v1[1] / l1];
+    const u2 = [v2[0] / l2, v2[1] / l2];
+    const dot = Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1]));
+    const theta = Math.acos(dot);
+    const tan = r / Math.tan(theta / 2);
+    const t1 = [x1 - u1[0] * tan, y1 - u1[1] * tan];
+    const t2 = [x1 + u2[0] * tan, y1 + u2[1] * tan];
+    this.lineTo(t1[0], t1[1]);
+    const bis = [(u2[0] - u1[0]) / 2, (u2[1] - u1[1]) / 2];
+    const bl = Math.hypot(bis[0], bis[1]) || 1;
+    const dist = r / Math.sin(theta / 2);
+    // 圆心在拐角 P1 的角平分线内侧，距 P1 为 r/sin(θ/2)
+    const c = [x1 + (bis[0] / bl) * dist, y1 + (bis[1] / bl) * dist];
+    let a0 = Math.atan2(t1[1] - c[1], t1[0] - c[0]);
+    let a1 = Math.atan2(t2[1] - c[1], t2[0] - c[0]);
+    // 取劣弧
+    let da = a1 - a0;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    this.arc(c[0], c[1], r, a0, a0 + da);
+  }
+
+  _lastPoint() {
+    if (!this.d.length) return null;
+    const m = /([ML]) ([\d.-]+) ([\d.-]+)$/.exec(this.d[this.d.length - 1]);
+    return m ? [parseFloat(m[2]), parseFloat(m[3])] : null;
+  }
+
+  rect(x, y, w, h) {
+    this.d = [`M ${round(x)} ${round(y)}`, `L ${round(x + w)} ${round(y)}`,
+      `L ${round(x + w)} ${round(y + h)}`, `L ${round(x)} ${round(y + h)}`, 'Z'];
+  }
+
+  fillRect(x, y, w, h) {
+    const d = this.d;
+    this.rect(x, y, w, h);
+    this.fill();
+    this.d = d;
+  }
+
+  strokeRect(x, y, w, h) {
+    const d = this.d;
+    this.rect(x, y, w, h);
+    this.stroke();
+    this.d = d;
+  }
+
+  _paint(style) {
+    if (style && typeof style === 'object' && style.__grad) { this.defs.push(style.svg()); return `url(#${style.id})`; }
+    return style || '#000';
+  }
+
+  fill() {
+    if (!this.d.length) return;
+    this.parts.push(`<path d="${this.d.join(' ')}" fill="${this._paint(this.fillStyle)}" ${this.globalAlpha < 1 ? `opacity="${this.globalAlpha}"` : ''}/>`);
+  }
+
+  stroke() {
+    if (!this.d.length) return;
+    this.parts.push(`<path d="${this.d.join(' ')}" fill="none" stroke="${this._paint(this.strokeStyle)}" stroke-width="${round(this.lineWidth)}" stroke-linecap="butt"/>`);
+  }
+
+  fillText(str, x, y) {
+    const anchor = this.textAlign === 'center' ? 'middle'
+      : (this.textAlign === 'right' || this.textAlign === 'end') ? 'end' : 'start';
+    const baseline = this.textBaseline === 'middle' ? 'central'
+      : this.textBaseline === 'top' ? 'text-before-edge'
+        : this.textBaseline === 'bottom' ? 'text-after-edge' : 'alphabetic';
+    this.parts.push(`<text x="${round(x)}" y="${round(y)}" font-family='${theme.font.family}' `
+      + `font-size="${round(this.fontSize)}" font-weight="${this._weight || '400'}" `
+      + `fill="${this._paint(this.fillStyle)}" text-anchor="${anchor}" dominant-baseline="${baseline}">${esc(str)}</text>`);
+  }
+
+  measureText(str) { return { width: estWidth(str, this.fontSize) }; }
+
+  createLinearGradient(x0, y0, x1, y1) { return new Grad(this, 'linear', [x0, y0, x1, y1]); }
+
+  createRadialGradient(x0, y0, r0, x1, y1, r1) { return new Grad(this, 'radial', [x0, y0, r0, x1, y1, r1]); }
+
+  setLineDash() {}
+
+  clearRect() {}
+
+  toSVG() {
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${theme.DESIGN_W}" height="${theme.DESIGN_H}" viewBox="0 0 ${theme.DESIGN_W} ${theme.DESIGN_H}">`
+      + `<defs>${this.defs.join('')}</defs>${this.parts.join('')}</svg>`;
+  }
+}
+
+class Grad {
+  constructor(ctx, kind, args) {
+    this.ctx = ctx;
+    this.kind = kind;
+    this.args = args;
+    this.stops = [];
+    this.__grad = true;
+    ctx.gradSeq += 1;
+    this.id = `g${ctx.gradSeq}`;
+  }
+
+  addColorStop(off, color) { this.stops.push([off, color]); }
+
+  svg() {
+    const stops = this.stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('');
+    const a = this.args;
+    if (this.kind === 'radial') {
+      return `<radialGradient id="${this.id}" gradientUnits="userSpaceOnUse" cx="${a[3]}" cy="${a[4]}" r="${a[5]}" fx="${a[0]}" fy="${a[1]}">${stops}</radialGradient>`;
+    }
+    return `<linearGradient id="${this.id}" gradientUnits="userSpaceOnUse" x1="${a[0]}" y1="${a[1]}" x2="${a[2]}" y2="${a[3]}">${stops}</linearGradient>`;
+  }
+}
+
+class HitStub {
+  constructor() { this.hits = []; }
+  resetHits() { this.hits = []; }
+  addHit(x, y, w, h, cb, meta) { this.hits.push({ x, y, w, h, cb, meta }); }
+}
+
+function makeScene(game, extra) {
+  const hit = new HitStub();
+  const scene = Object.assign({
+    game,
+    seatCount: game.players.length,
+    mode: 'ai',
+    level: 'advanced',
+    phase: 'playing',
+    fourColor: true,
+    tickLeft: 0,
+    dealAnim: 99,
+    lastAction: {},
+    bubbles: [],
+    flashes: [],
+    raiseOpen: false,
+    raiseTo: 0,
+    remoteMode: false,
+    pendingAct: null,
+    oppCard: null,
+    coachOpen: false,
+    host: true,
+    ready: true,
+    router: { _manager: { input: hit }, toast() {}, setClipboard() {} },
+    _legal() { return this.game.legalActions(0); },
+    _advice() { return null; },
+    act() {}, openRaise() {}, openSettings() {}, openChat() {},
+    showOpponentCard() {}, setRaiseTo() {}, startGame() {}, startFriendGame() {},
+    addBot() {}, removeBot() {}, leaveRoom() {}
+  }, extra || {});
+  return { scene, hit };
+}
+
+// ───────────────────────── 造局 ─────────────────────────
+function newGame(n, opts) {
+  const o = opts || {};
+  const names = ['苏晴', '陈默', '赵岩', '周叙', '林小满', '徐白', '何川', 'Anne', '沈栎'];
+  const players = [];
+  for (let i = 0; i < n; i++) {
+    players.push({ id: i, name: names[i % names.length], seat: i, stack: 2000, isHuman: i === 0, style: 'balanced' });
+  }
+  const game = P.createGame({ players, sb: 10, bb: 20, dealerSeat: o.dealer || 0, seed: o.seed || 20261231 });
+  game.startHand();
+  return game;
+}
+
+function playTo(game, boardCount) {
+  let guard = 0;
+  while (!game.result && game.board.length < boardCount && guard++ < 200) {
+    const s = game.actionSeat;
+    if (s == null || s < 0) break;
+    const lg = game.legalActions(s);
+    game.act(s, lg.canCheck ? 'check' : 'call');
+  }
+}
+
+/** 推进到「轮到 0 号位行动」，用于预览行动栏 */
+function playToHero(game) {
+  let guard = 0;
+  while (!game.result && game.actionSeat !== 0 && guard++ < 200) {
+    const s = game.actionSeat;
+    if (s == null || s < 0) break;
+    const lg = game.legalActions(s);
+    game.act(s, lg.canCheck ? 'check' : 'call');
+  }
+}
+
+function svgToPng(svg, outBase) {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+  html,body{margin:0;padding:0;background:${theme.color.bg};}
+  svg{display:block;width:${theme.DESIGN_W * 2}px;height:${theme.DESIGN_H * 2}px;}
+  </style></head><body>${svg}</body></html>`;
+  const htmlPath = outBase + '.html';
+  fs.writeFileSync(htmlPath, html, 'utf8');
+
+  const candidates = [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    'C:/Program Files/Microsoft/Edge/Application/msedge.exe'
+  ];
+  const browser = candidates.find(p => fs.existsSync(p));
+  if (!browser) { console.log('未找到 Chrome/Edge，跳过 PNG（已生成 SVG）'); return null; }
+  const pngPath = outBase + '.png';
+  execFileSync(browser, [
+    '--headless=new', '--disable-gpu', '--hide-scrollbars', '--default-background-color=00000000',
+    `--screenshot=${pngPath}`, `--window-size=${theme.DESIGN_W * 2},${theme.DESIGN_H * 2}`,
+    '--force-device-scale-factor=1', `file:///${htmlPath.replace(/\\/g, '/')}`
+  ], { stdio: 'ignore', timeout: 60000 });
+  return fs.existsSync(pngPath) ? pngPath : null;
+}
+
+function round(n) { return Math.round(n * 100) / 100; }
+
+function render(name, scene, outDir) {
+  const g = new Recorder();
+  R.renderTable(g, { _sceneBack() {} }, scene);
+  const svg = g.toSVG();
+  const base = path.join(outDir, name);
+  fs.writeFileSync(base + '.svg', svg, 'utf8');
+  const png = svgToPng(svg, base);
+  console.log(`${name}: ${g.parts.length} 条绘制指令 → ${png ? path.basename(png) : '.svg'}`);
+}
+
+function main() {
+  const argv = process.argv.slice(2);
+  const outIdx = argv.indexOf('--out');
+  const outDir = outIdx >= 0 ? path.resolve(argv[outIdx + 1]) : path.join(ROOT, 'docs/preview');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  // 1) 6 人桌 · 翻牌圈轮到我跟注
+  const g1 = newGame(6, { seed: 7 });
+  playTo(g1, 3);
+  prepareHero(g1, 'Kd', 'Kh');
+  playToHero(g1);
+  const s1 = makeScene(g1, { mode: 'sng', coachOpen: false });
+  s1.scene.tickLeft = 12;
+  render('01-6max-flop', s1.scene, outDir);
+
+  // 2) 6 人桌 · 河牌摊牌（亮牌 + 赢家 + 飘字）
+  const g2 = newGame(6, { seed: 11 });
+  playTo(g2, 5);
+  let guard = 0;
+  while (!g2.result && guard++ < 60) {
+    const s = g2.actionSeat;
+    if (s == null || s < 0) break;
+    const lg = g2.legalActions(s);
+    g2.act(s, lg.canCheck ? 'check' : 'call');
+  }
+  prepareHero(g2, 'Kd', 'Kh');
+  const s2 = makeScene(g2, { mode: 'sng' });
+  s2.scene.flashes = [{ seat: 0, text: '+1580', name: '一对 K' }];
+  s2.scene.bubbles = [{ seat: 2, text: '好牌', t: Date.now() }];
+  render('02-6max-showdown', s2.scene, outDir);
+
+  // 3) 9 人桌 · 翻前（最挤的布局）
+  const g3 = newGame(9, { seed: 3 });
+  prepareHero(g3, 'Qd', 'Jc');
+  const s3 = makeScene(g3, { mode: 'friend', room: '4821', roomEndAt: Date.now() + 42 * 60000 });
+  s3.scene.tickLeft = 9;
+  render('03-9max-preflop', s3.scene, outDir);
+
+  // 4) 教练卡（练习模式）
+  const g4 = newGame(4, { seed: 21 });
+  const s4 = makeScene(g4, { mode: 'ai', level: 'advanced' });
+  s4.scene._advice = () => ({
+    seat: 0, equity: 0.68, equityPct: 68, potOdds: 0.25, draws: [], iters: 3000, computeMs: 12,
+    text: '顶对顶踢脚，领先范围不小：建议加注到 120~160，把听牌赶走。', tone: 'strong'
+  });
+  render('04-coach-card', s4.scene, outDir);
+
+  // 5) 加注面板（浮在行动栏之上）
+  const g5 = newGame(6, { seed: 33 });
+  playTo(g5, 3);
+  prepareHero(g5, 'Ah', 'Kd');
+  playToHero(g5);
+  const s5 = makeScene(g5, { mode: 'sng' });
+  s5.scene.raiseOpen = true;
+  s5.scene.raiseTo = 160;
+  render('05-raise-panel', s5.scene, outDir);
+
+  // 6) 局级结算卡
+  const g6 = newGame(6, { seed: 41 });
+  const s6 = makeScene(g6, { mode: 'sng', phase: 'result' });
+  s6.scene.summary = { hands: 18, spent: 2000, stack: 2640, net: 640, vpip: 28, agg: 1.6, style: '紧凶' };
+  s6.scene.highlight = { text: '皇家同花顺' };
+  s6.scene.sngPlacement = 2;
+  render('06-settlement', s6.scene, outDir);
+
+  console.log('\n输出目录：' + outDir);
+}
+
+/** 让 0 号位的底牌固定成两张指定牌（构造预览用） */
+function prepareHero(game, c1, c2) {
+  const p = game.players[0];
+  if (!p) return;
+  const id1 = cardIdOf(c1);
+  const id2 = cardIdOf(c2);
+  p.hole = [id1, id2];
+  const others = game.players.slice(1).map(x => x.hole || []).flat();
+  // 若与对手撞牌，把对手那张换成没被占用的牌
+  game.players.slice(1).forEach(o => {
+    if (!o.hole) return;
+    o.hole = o.hole.map(c => (c === id1 || c === id2 ? spareCard([id1, id2, ...others]) : c));
+  });
+}
+
+function cardIdOf(code) {
+  const ranks = '23456789TJQKA';
+  const suits = 'scdh';
+  const r = ranks.indexOf(code[0].toUpperCase());
+  const s = suits.indexOf(code[1].toLowerCase());
+  return r * 4 + s;
+}
+
+function spareCard(used) {
+  for (let i = 0; i < 52; i++) if (used.indexOf(i) < 0) return i;
+  return 0;
+}
+
+function seatActions(game, verb) {
+  const out = {};
+  (game.players || []).forEach(p => {
+    if (p.seat !== 0 && p.folded) out[p.seat] = '弃牌';
+    else if (p.seat !== 0 && (p.bet || 0) > 0) out[p.seat] = verb;
+  });
+  return out;
+}
+
+module.exports = { Recorder, makeScene, newGame, playTo, playToHero };
+if (require.main === module) main();

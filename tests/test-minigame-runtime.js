@@ -58,7 +58,7 @@ global.wx = {
 const { GameCanvas } = require('../src/runtime/canvas');
 const { InputManager } = require('../src/runtime/input');
 const { SceneManager } = require('../src/runtime/scene');
-const { seatPositions } = require('../src/ui/table-render');
+const { seatPositions, seatBoxes, SEAT, BOARD } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
 const { ProfileScene } = require('../src/scenes/profile');
@@ -79,21 +79,27 @@ ok(view.scale === 1 && view.offsetX === 0, '926×428 窗口下设计坐标 1:1')
 ok(typeof touchHandlers.start === 'function' && typeof touchHandlers.end === 'function',
   '绑定触摸开始/结束事件');
 
-/* ---------- 2) 座位环几何（2~9 人桌不重叠） ---------- */
+/* ---------- 2) 座位环几何（2~9 人桌不重叠且不出屏） ---------- */
+// 用真实座位盒（面板 + 悬浮在面板上方的对手底牌）做矩形相交判断，
+// 比旧的「|dx|<100 && |dy|<50」阈值更硬：以后调面板/牌尺寸，这里会直接报出来。
 for (let n = 2; n <= 9; n++) {
   const pts = seatPositions(n);
   ok(pts.length === n, '座位环人数 = ' + n);
-  let overlap = false;
-  const bw = 100, bh = 50;
-  for (let i = 0; i < pts.length; i++) {
-    for (let j = i + 1; j < pts.length; j++) {
-      if (Math.abs(pts[i].x - pts[j].x) < bw && Math.abs(pts[i].y - pts[j].y) < bh) {
-        overlap = true;
-      }
+  const boxes = seatBoxes(n);
+  let hitPair = '';
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i], b = boxes[j];
+      const overlap = !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+      if (overlap) hitPair = `座位${i}×座位${j}`;
     }
   }
-  ok(!overlap, n + ' 人桌座位块无重叠');
+  ok(!hitPair, n + ' 人桌座位块无重叠' + (hitPair ? '（冲突：' + hitPair + '）' : ''));
+  const out = boxes.filter(b => b.x < 0 || b.x + b.w > 926 || b.y < 46 || b.y + b.h > 374);
+  ok(!out.length, n + ' 人桌座位块都在可视区内（顶栏 46 与行动栏 374 之间）');
 }
+ok(SEAT.oppCardH - SEAT.cardTuck > 0, '对手底牌在面板上方露出可见高度');
+ok(BOARD.w / BOARD.h > 0.6 && BOARD.w >= 50, '公共牌尺寸足够读牌（' + BOARD.w + '×' + BOARD.h + '）');
 
 /* ---------- 3) 场景栈与绘制 ---------- */
 mgr.reLaunch(HomeScene);
@@ -242,8 +248,8 @@ const adv = teach._advice();
 ok(!!adv && typeof adv.equityPct === 'string', '教练建议含胜率文案');
 ok(!!teach.coachDetail().tip.tip, '教练详情能给出牌理解释');
 
-// 展开 / 关闭教练详情
-input.tapDesign(700, 70);                       // 点教练卡
+// 展开 / 关闭教练详情（教练卡在右下角 700,306 216×68）
+input.tapDesign(800, 330);                      // 点教练卡
 ok(teach.coachOpen === true, '点教练卡展开详情');
 mgr.step(0.016);
 ok(input.hits.some(h => h.tag === 'coach:mask'), '详情弹层已渲染遮罩');
@@ -544,8 +550,8 @@ const p12 = findById('p12');
 const puzT = mgr.push(PuzzleScene, { puzzle: p12 });
 mgr.step(0.016);
 ok(puzT.equity > 0, '加注题型也能算出胜率');
-const answerHit = input.hits.filter(h => h.tag === 'puzzle:answer')[0];
-ok(!!answerHit || input.hits.length > 4, '题目页注册作答按钮');
+const answerHit = input.hits.filter(h => h.tag === 'btn:跟注' || h.tag === 'btn:加注 300')[0];
+ok(!!answerHit, '题目页按 options 注册作答按钮（跟注 / 加注 300）');
 puzT.choice = 'raise';
 ok(puzT.choice === p12.answer.action, '正确答案与选项在同一套 action 命名空间');
 
@@ -558,6 +564,36 @@ homeT._ensureLogin = () => true;
 homeT._createRoom();
 ok(sheets >= 1, '建房先问人数（第一个 actionSheet）');
 homeT.router.actionSheet = realSheet3;
+
+/* ---------- 14) 复盘结论修正：结算卡触发条件 / 题目按钮去重 / 离房不重复确认 ---------- */
+// ① 结算卡：SNG 结束/AI 输光时 game.result 仍非空，结算卡也必须出（旧写法会永远不出）
+const settleT = mgr.push(TableScene, { mode: 'sng', quick: true, max: 9 });
+settleT.game.result = { type: 'showdown', winners: [0], awards: [], evals: {}, board: [] };
+settleT.phase = 'result';
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'btn:分享战绩'), '游戏结束时（game.result 非空）仍渲染结算卡');
+ok(input.hits.some(h => h.tag === 'btn:再来一局'), '结算卡带再来一局');
+ok(!input.hits.some(h => h.tag === '下一手'), '结算卡与「下一手」横幅不叠加');
+
+// ② 题目按钮：只按 options 画，不叠写死的跟注/弃牌
+const p9b = findById('p9');
+const puzB = mgr.push(PuzzleScene, { puzzle: p9b });
+mgr.step(0.016);
+ok(input.hits.some(h => h.tag === 'btn:过牌') && input.hits.some(h => h.tag === 'btn:下注 60'),
+  '过牌/下注 题渲染对应按钮');
+ok(!input.hits.some(h => h.tag === 'btn:跟注' || h.tag === 'btn:弃牌'),
+  '过牌/下注 题不再叠出跟注/弃牌按钮');
+
+// ③ 离房：进入离房流程后 beforeBack 不再拦（否则确认框会无限重弹）
+const leaveT = mgr.push(TableScene, { mode: 'ai', max: 4 });
+leaveT.mode = 'friend';
+leaveT.game = settleT.game;
+leaveT.leaving = false;
+const blocked = leaveT.beforeBack();
+ok(blocked === false, '好友房有牌局时返回先要确认');
+leaveT.leaving = true;
+ok(leaveT.beforeBack() === true, '已在离房流程中时不再重复弹确认');
+leaveT.mode = 'ai';
 
 /* ---------- 输出 ---------- */
 console.log('='.repeat(52));

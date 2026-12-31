@@ -27,7 +27,11 @@ module.exports = {
     blue: '#5aa9e6',
     orange: '#f0a04b',
     cardFace: '#fbfaf5',
-    cardBack: '#1f5b45',
+    cardFaceEdge: '#cfc8b4',
+    // 牌背：深靛底 + 金色内框 + 中央菱形徽记。
+    // 旧版用斜线 hatch，在 26~44px 的小尺寸下会糊成一片噪点，已废弃。
+    cardBack: '#14283f',
+    cardBackTop: '#24466b',
     cardBackEdge: '#d9b267',
     mask: 'rgba(4, 10, 8, 0.72)'
   },
