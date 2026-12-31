@@ -40,6 +40,8 @@ module.exports = {
     '.workbuddy'
   ],
   EXCLUDE_PREFIX: ['test-'],
+  // 工作台生成的会话元数据（*.miora），与游戏运行无关，不进代码包
+  EXCLUDE_SUFFIX: ['.miora'],
   SECRET_PATTERNS: [/\.key$/i, /\.pem$/i, /^private\./, /^\.wbapp_.*\.privacy\.json$/],
 
   shouldExclude(name) {
@@ -48,13 +50,14 @@ module.exports = {
     return files.indexOf(name) >= 0
       || folders.indexOf(name) >= 0
       || this.EXCLUDE_PREFIX.some(p => name.startsWith(p))
+      || this.EXCLUDE_SUFFIX.some(s => String(name).toLowerCase().endsWith(s))
       || this.SECRET_PATTERNS.some(re => re.test(name));
   },
 
   ciIgnores() {
     return this.EXCLUDE_FILES
       .concat(this.EXCLUDE_FOLDERS.map(f => f + '/**'))
-      .concat(['*.key', '*.pem', 'private.*', '.wbapp_*.privacy.json']);
+      .concat(['*.key', '*.pem', 'private.*', '.wbapp_*.privacy.json', '*.miora']);
   },
 
   devtoolsIgnores() {

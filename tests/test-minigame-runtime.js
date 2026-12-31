@@ -1062,6 +1062,126 @@ pollT._pollFriend().then(async () => {
   sngT.remoteMode = false;
   ok(SEAT.oppCardW > 0 && typeof sngT.sngMode === 'boolean', '牌桌 SNG 状态位可用');
 
+  /* ---------- 21) 我的房间分页 + 昵称读取清理超时定时器 ---------- */
+  const pageHome = mgr.reLaunch(HomeScene);
+  // 等 onEnter 的异步 _loadRooms 落地，避免它在分页中途把注入的列表冲掉
+  await new Promise(r => setTimeout(r, 0));
+  pageHome.myRooms = Array.from({ length: 12 }, (_, i) => ({
+    room_no: String(100001 + i), max_players: 6, status: 'active', duration_min: 0
+  }));
+  pageHome._refreshRooms = async () => pageHome.myRooms;
+  const savedSheet = pageHome.router.actionSheet;
+  const savedConfirm = pageHome.router.confirm;
+  const pageLabels = [];
+  const answers = [5, 5, 2, 4, 1];   // 翻页×2 → 返回第一页 → 选第 5 个房间 → 解散
+  pageHome.router.actionSheet = labels => {
+    pageLabels.push(labels.slice());
+    return Promise.resolve(answers[pageLabels.length - 1]);
+  };
+  let confirmText = '';
+  pageHome.router.confirm = (title, content) => {
+    confirmText = title + ' ' + content;
+    return Promise.resolve(false);
+  };
+  await pageHome._myRooms();
+  ok(pageLabels.length === 5 && pageLabels.every(l => l.length <= 6),
+    '12 个房间分 3 页，每页 actionSheet 均不超过微信 6 项上限');
+  ok(pageLabels[0].length === 6 && pageLabels[0][5].indexOf('更多房间') === 0,
+    '第一页列出 5 个房间 + 更多房间翻页项');
+  ok(pageLabels[1][0].indexOf('100006') > 0 && pageLabels[1][5].indexOf('更多房间') === 0,
+    '第二页从第 6 个房间开始且仍带翻页项');
+  ok(pageLabels[2].length === 3 && pageLabels[2][2] === '返回第一页',
+    '末页列出剩余 2 个房间 + 返回第一页');
+  ok(pageLabels[3][4].indexOf('100005') > 0 && pageLabels[4][1] === '解散房间',
+    '按当前页索引取房间（第 5 个 = 100005），二级菜单正确');
+  ok(confirmText.indexOf('解散房间') >= 0 && confirmText.indexOf('100005') > 0,
+    '解散确认弹窗命中的是所选房间 100005');
+  pageHome.router.actionSheet = savedSheet;
+  pageHome.router.confirm = savedConfirm;
+
+  const savedST = global.setTimeout;
+  const savedCT = global.clearTimeout;
+  let clearedTimer = 0;
+  global.setTimeout = () => 4242;
+  global.clearTimeout = id => { if (id === 4242) clearedTimer++; };
+  global.wx.getUserInfo = o => o.success({ userInfo: { nickName: '狗孙' } });
+  ok(await nicknameAuth.readWechatNickname() === '狗孙' && clearedTimer === 1,
+    '及时拿到微信昵称时撤销 3s 兜底定时器');
+  global.setTimeout = savedST;
+  global.clearTimeout = savedCT;
+  global.wx.getUserInfo = savedGetUserInfo;
+
+  /* ---------- 22) 自定义涨盲 / 好友房 SNG 开局座位与推进看门狗 ---------- */
+  const auth22 = require('../logic/utils/auth').auth;
+  const blindHome = mgr.reLaunch(HomeScene);
+  blindHome._ensureLogin = () => true;
+  const savedCreateRoom = auth22.createRoom;
+  const savedPrompt22 = blindHome.router.prompt;
+  const savedSheet22 = blindHome.router.actionSheet;
+  let createdArgs = null;
+  auth22.createRoom = async (...args) => {
+    createdArgs = args;
+    return { room_no: '888888', max_players: 6, duration_min: 0,
+      game_mode: args[3], blind_up_sec: args[4], roomCards: 9 };
+  };
+  let bi = 0;
+  blindHome.router.actionSheet = () => Promise.resolve([2, 1][bi++]);
+  blindHome.router.prompt = () => Promise.resolve('7');
+  await blindHome._createRoom();
+  ok(createdArgs && createdArgs[3] === 'sng' && createdArgs[4] === 420,
+    '自定义 7 分钟涨盲 → 420 秒传给建房 RPC');
+
+  createdArgs = null;
+  bi = 0;
+  blindHome.router.actionSheet = () => Promise.resolve([2, 1][bi++]);
+  blindHome.router.prompt = () => Promise.resolve('99');
+  await blindHome._createRoom();
+  ok(createdArgs === null, '越界涨盲分钟数不建房');
+
+  createdArgs = null;
+  bi = 0;
+  blindHome.router.actionSheet = () => Promise.resolve([2, 1][bi++]);
+  blindHome.router.prompt = () => Promise.resolve(null);
+  await blindHome._createRoom();
+  ok(createdArgs === null, '取消自定义涨盲不建房');
+  auth22.createRoom = savedCreateRoom;
+  blindHome.router.prompt = savedPrompt22;
+  blindHome.router.actionSheet = savedSheet22;
+
+  // 好友房 SNG：开局按在线座位表重建，避免沿用等待室预建的全空位 game
+  const rebuildT = mgr.push(TableScene, { mode: 'friend', room: '666667', host: true, max: 6, sng: true, blindSec: 60 });
+  rebuildT._pollFriend = async () => {};
+  rebuildT.bots = 1;
+  rebuildT.startGame();
+  const oldGame = rebuildT.game;
+  rebuildT.startGame({ humanSeats: { 0: true, 1: true } });
+  ok(rebuildT.game !== oldGame && rebuildT.game.seatOf(1).sittingOut !== true,
+    '带在线座位表开局时重建 game，好友不被误标空位');
+
+  // startHand 失败（人数不足）退回等待室，不写 SNG 名次、不误结算
+  const failT = mgr.push(TableScene, { mode: 'friend', room: '666668', host: true, max: 6, sng: true, blindSec: 60 });
+  failT._pollFriend = async () => {};
+  failT.sngMode = true;
+  failT.sngPlaces = {};
+  failT.sngNextPlace = 6;
+  failT.game = failT._buildGame({ humanSeats: { 0: true } });
+  failT.phase = 'playing';
+  failT._startHand();
+  ok(failT.phase === 'waiting' && Object.keys(failT.sngPlaces).length === 0 && !failT.summary,
+    '好友房 SNG 人数不足退回等待室，不误判淘汰名次');
+
+  // 推进看门狗：同一行动座位停滞 >32s 强制按合法动作推进
+  const stallT = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+  stallT.aiTimer = null;
+  const beforeStall = stallT.game.actionSeat;
+  const gStall = stallT.game;
+  stallT._stallKey = gStall.handNo + ':' + gStall.street + ':' + beforeStall + ':' +
+    gStall.currentBet + ':' + gStall.totalPot;
+  stallT._stallAt = Date.now() - 33000;
+  stallT.update(0.016);
+  ok(stallT.game.actionSeat !== beforeStall || !!stallT.game.result,
+    '牌局停滞超 32s 时看门狗强制推进');
+
   report();
 }).catch(e => {
   console.error('异步测试段异常：', e);

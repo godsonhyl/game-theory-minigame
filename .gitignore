@@ -43,3 +43,6 @@ project.private.config.json
 
 # Claude Code 持久化定时任务（本机会话私有，不进版本库）
 .claude/scheduled_tasks.json
+
+# 工作台生成的会话元数据（文件名随会话变化，本机私有）
+*.miora

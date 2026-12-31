@@ -644,9 +644,12 @@ class TableScene extends Scene {
     return s >= 0 && s < this.seatCount ? s : -1;
   }
 
-  /** 按钮：开始游戏（AI / SNG / 好友房房主） */
-  startGame() {
-    if (!this.game) this.game = this._buildGame();
+  /** 按钮：开始游戏（AI / SNG / 好友房房主）；opts 可传入开局时确认的真人座位表 */
+  startGame(opts) {
+    // 好友房等待室阶段 _pollFriend 可能已预建一份「仅房主在座」的 game；好友入座 /
+    // 加机器人后若沿用旧对象，新座位仍是 sittingOut → startHand 报 not enough
+    // players（SNG 下还会误走终局分支）。带 opts 开局时一律按最新座位表重建。
+    if (opts || !this.game) this.game = this._buildGame(opts);
     // SNG 赛制状态每局重置：sngNextPlace 从人数末位起倒推（首个淘汰 = 末位名次），
     // sngPlaces 清空（不重置则 _sngDetectEliminations 判 undefined 永远不触发新一局淘汰）。
     if (this.sngMode) {
@@ -672,7 +675,7 @@ class TableScene extends Scene {
    * 好友点「准备」/「取消准备」都只改自己行的 ready_hand——房主开局时用
    * roomSync.readySeats 计票展示，真正的「齐人就开局」由房主点按钮驱动。
    */
-  startFriendGame() {
+  async startFriendGame() {
     if (!this.host) {
       if (this.ready) {
         roomSync.markReadyRow(this.room, 0)
@@ -686,18 +689,38 @@ class TableScene extends Scene {
         .catch(e => this.router.toast('准备失败：' + e.message));
       return;
     }
-    // 房主开局前置检查：至少 2 个占座（我 + 一个真人/机器人）才有牌可打。
-    // 优先用 waitSeats 的 occupied 计数（房主端等待室轮询已合并真人行），为空时
-    // 退回「云端在线行数 + 机器人」兜底（极端时序：首帧 poll 尚未到手）。
-    let occupied = (this.waitSeats || []).filter(s => s && s.occupied !== false && !s.empty).length;
-    if (!occupied) {
-      occupied = 1 + this.bots;   // 我 + 机器人；真人行计数由 _pollFriend 补
+    // 同步快速闸门：等待室明确只有我一人且没加机器人，直接提示，不必等云端 poll。
+    // 好友刚入座而 waitSeats 尚未刷新的极端时序下，下一轮 poll 会合并其行，再点一次即可。
+    const quickOccupied = (this.waitSeats || []).filter(s => s && s.occupied !== false && !s.empty).length;
+    if (quickOccupied > 0 && quickOccupied < 2 && !this.bots) {
+      this.router.toast('至少 2 人才能开始');
+      return;
+    }
+    // 开局前按云端在线行刷新真人座位表：好友刚入座、首帧 _pollFriend 还没落地时
+    // 直接 _buildGame 会把好友标成 sittingOut → 引擎报「不足 2 名玩家」，好友房
+    // SNG 下更会误触发终局名次结算。这里以在线行作为权威，不带本地猜测。
+    const humanSeats = { 0: true };
+    const names = { 0: this._myName() };
+    try {
+      const rows = await roomSync.poll(this.room);
+      const now = Date.now();
+      (rows || []).forEach(row => {
+        const s = Number(row.seat);
+        if (s > 0 && s < this.seatCount && roomSync.isOnline(row, now)) {
+          humanSeats[s] = true;
+          names[s] = row.name || ('好友' + s);
+        }
+      });
+    } catch (e) { /* 云端不可用时退回 waitSeats 计数 */ }
+    let occupied = Object.keys(humanSeats).length + this.bots;
+    if (occupied <= 1) {
+      occupied = (this.waitSeats || []).filter(s => s && s.occupied !== false && !s.empty).length;
     }
     if (occupied < 2) {
       this.router.toast('至少 2 人才能开始');
       return;
     }
-    this.startGame();
+    this.startGame({ humanSeats, names });
   }
 
   _startHand() {
@@ -715,17 +738,12 @@ class TableScene extends Scene {
     }
     const res = this.game.startHand();
     if (!res.ok) {
-      // SNG 终局：人数不足时 game.over，仍需先记淘汰名次再收尾（否则结算单里
-      // 未记录者全部落到 place 兜底 1，冠军/名次表错乱）。_sngDetectEliminations
-      // 末尾的 _sngCheckFinalize 会经 _sngEnding 调 _onMatchEnd，幂等防重入。
+      // 本手根本没开成（在座不足 2 人）：SNG 下绝不能走 _sngDetectEliminations /
+      // _sngFillMissingPlaces —— 所有人筹码都 >0，会被按 stack 降序硬塞 6..1 名，
+      // 表现为「刚开局就被判第 6 名直接结算」。退回等待室让房主补人/加机器人。
       if (this.sngMode) {
-        this._sngDetectEliminations();
-        if (this.phase !== 'result') {
-          // 理论上不可达（startHand 失败只可能因可行动人数 <=1，此时上面已终局）；
-          // 兜底提示并收尾，避免停在无法继续的 playing 态。
-          this.router.toast('无法开始下一手：' + (res.error || '人数不足'));
-          this._onMatchEnd();
-        }
+        this.router.toast('无法开始下一手：' + (res.error || '人数不足'));
+        this._abortToWaiting();
         return;
       }
       this._onMatchEnd();
@@ -766,6 +784,24 @@ class TableScene extends Scene {
     this.tickLeft = TICK_MAX;
     sfx.play('deal');
     this._scheduleIfNeeded();
+  }
+
+  /**
+   * 本手未开成（人数不足）时退回等待室：清定时器、让好友端同步回退，
+   * 不写 SNG 名次、不生成结算单。房主补人/加机器人后可重新开局。
+   */
+  _abortToWaiting() {
+    this._clearTimers();
+    this.aiTimer = null;
+    this.nextTimer = null;
+    this.phase = 'waiting';
+    this._lastPlayFp = null;
+    this._lastEndedFp = null;
+    this._buildWaitSeats();
+    if (this.mode === 'friend' && !this.remoteMode && this.room) {
+      roomSync.publishState(this.room, this._waitState())
+        .catch(e => console.error('[table] 退回等待室广播失败', e && e.message));
+    }
   }
 
   nextHand() {
@@ -1774,6 +1810,32 @@ class TableScene extends Scene {
       this.game.bb = this.bb;
       sfx.play('blind');
       this.router.toast(`盲注上涨：${this.sb}/${this.bb}`);
+    }
+
+    // 牌局推进看门狗（好友房 / SNG 尤其重要）：任何原因（AI 定时器丢失、好友动作
+    // 上行被吞、涨盲后两端状态不同步）让同一行动座位长时间无进展时，按合法动作
+    // 强制过牌/弃牌，杜绝「加注后整桌不动」。常规 20s 本人倒计时 / 30s 好友超时
+    // 会先兜底，这里只兜真正的异常路径（阈值略大于 30s）。
+    if (!this.remoteMode && this.phase === 'playing' && this.game && !this.game.result) {
+      const key = this.game.handNo + ':' + this.game.street + ':' + this.game.actionSeat +
+        ':' + this.game.currentBet + ':' + this.game.totalPot;
+      if (key !== this._stallKey) {
+        this._stallKey = key;
+        this._stallAt = Date.now();
+      } else if (Date.now() - (this._stallAt || Date.now()) > 32000) {
+        this._stallAt = Date.now();
+        const as = this.game.actionSeat;
+        const legal = as >= 0 ? this.game.legalActions(as) : null;
+        if (legal) {
+          const p = this.game.seatOf(as);
+          const name = (p && p.name) || ('座位 ' + as);
+          console.warn('[table] 牌局停滞，强制推进', {
+            seat: as, handNo: this.game.handNo, street: this.game.street, isHuman: p && p.isHuman
+          });
+          this.router.toast(name + ' 超时，自动' + (legal.canCheck ? '过牌' : '弃牌'));
+          this._act(as, legal.canCheck ? 'check' : 'fold');
+        }
+      }
     }
   }
 

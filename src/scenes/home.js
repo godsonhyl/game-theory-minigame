@@ -108,9 +108,16 @@ class HomeScene extends Scene {
     let durationMin = 0;
     let blindUpSec = 0;
     if (isSng) {
-      const bi = await this.router.actionSheet(['1 分钟涨盲', '2 分钟涨盲', '3 分钟涨盲', '5 分钟涨盲']);
-      if (bi < 0) return;
-      blindUpSec = [60, 120, 180, 300][bi];
+      // 涨盲间隔自定义：输入 1~10 分钟（服务端 poker_create_room 钳 30..600 秒）。
+      // 取消返回 null 直接不建房；非法输入给提示后返回，不默默套默认值。
+      const raw = await this.router.prompt('SNG 涨盲间隔', '3', '输入涨盲分钟数（1~10）', 4);
+      if (raw == null) return;
+      const mins = Number(String(raw).replace(/[^\d]/g, ''));
+      if (!isFinite(mins) || mins < 1 || mins > 10) {
+        this.router.toast('请输入 1~10 之间的分钟数');
+        return;
+      }
+      blindUpSec = Math.round(mins * 60);
     } else {
       const durs = [0, 30, 60, 90];
       const di = await this.router.actionSheet(['不限时', '30 分钟', '60 分钟', '90 分钟']);
@@ -160,15 +167,28 @@ class HomeScene extends Scene {
     };
   }
 
-  async _myRooms() {
+  /**
+   * 我的房间：两级菜单 + 分页。
+   * wx.showActionSheet 的 itemList 上限是 6 项（超了真机直接 fail，表现为点开没反应），
+   * 所以每页最多 5 个房间 + 1 个翻页项，索引严格按当前页 list 取，不越界。
+   */
+  async _myRooms(page = 0, refresh = true) {
     if (!this._ensureLogin()) return;
-    await this._refreshRooms();
+    if (refresh) await this._refreshRooms();
     if (!this.myRooms.length) { this.router.toast('暂无进行中的房间'); return; }
-    const labels = this.myRooms.slice(0, 8).map(r =>
+    const PAGE_ROOMS = 5;
+    const start = page * PAGE_ROOMS;
+    const list = this.myRooms.slice(start, start + PAGE_ROOMS);
+    const labels = list.map(r =>
       `房号 ${r.room_no} · ${r.status === 'ended' ? '复盘期' : '进行中'} · ${r.max_players}人桌`);
+    const hasNext = start + PAGE_ROOMS < this.myRooms.length;
+    if (hasNext) labels.push(`更多房间（还有 ${this.myRooms.length - start - PAGE_ROOMS} 个）`);
+    else if (page > 0) labels.push('返回第一页');
     const idx = await this.router.actionSheet(labels);
     if (idx < 0) return;
-    const room = this.myRooms[idx];
+    if (idx === list.length) return this._myRooms(hasNext ? page + 1 : 0, false);
+    const room = list[idx];
+    if (!room) return;
     // 二级菜单：进房 / 解散·删除。首页列表只放得下 4 行，房间多了靠这里管理。
     const ops = room.status === 'ended'
       ? ['看复盘', '删除房间（连同复盘）']

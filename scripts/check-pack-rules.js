@@ -71,6 +71,8 @@ ok(!RULES.shouldExclude('vendor') && !RULES.shouldExclude('workbuddy-cloud-sdk.j
   'shouldExclude 放行 vendor 目录与其下的 SDK 文件');
 ok(RULES.shouldExclude('private.wxab8e179de884e6b6.key'),
   '上传密钥文件被排除清单拦截，不会进入代码包');
+ok(RULES.shouldExclude('将项目重构为微信小游戏架构.miora') && RULES.ciIgnores().indexOf('*.miora') >= 0,
+  '工作台 *.miora 元数据被排除清单拦截，不会进入代码包');
 
 /* ---------- 4) pack.js / upload.js 接上单一来源 ---------- */
 const packSrc = fs.readFileSync(path.join(ROOT, 'pack.js'), 'utf8');

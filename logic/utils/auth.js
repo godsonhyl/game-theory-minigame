@@ -191,13 +191,19 @@ const auth = {
         return;
       }
       let done = false;
+      let timer = null;
       const finish = n => {
         if (done) return;
         done = true;
+        // 提前拿到结果时撤掉兜底定时器，别让小游戏后台白挂 3s
+        if (timer !== null) {
+          try { clearTimeout(timer); } catch (e) { /* 无 timer 环境 */ }
+          timer = null;
+        }
         resolve(n || null);
       };
       // 授权弹窗被用户晾着也不能卡住：3s 直接放弃
-      try { setTimeout(() => finish(null), 3000); } catch (e) { /* 无 timer 环境 */ }
+      try { timer = setTimeout(() => finish(null), 3000); } catch (e) { /* 无 timer 环境 */ }
       try {
         wx.getUserInfo({
           withCredentials: false,

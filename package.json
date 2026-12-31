@@ -1,6 +1,6 @@
 {
   "name": "game-theory-minigame",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "概率与博弈微信小游戏 — Canvas 2D + 场景栈架构，好友房 + AI 对战，含边池与牌力分析",
   "private": true,
   "scripts": {
