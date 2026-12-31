@@ -140,7 +140,89 @@ function pill(g, str, x, y, o) {
   return w;
 }
 
-/** 扑克牌：code 形如 'As'/'Th'（引擎 cardToCode），'back' 或 null 画牌背 */
+/**
+ * 花色矢量绘制：s = 花色包围盒高度，四花共用同一套「100 高、宽按形状给」的设计框，
+ * 所以同一 s 下四个花色所占的高度完全一致，只有宽窄不同（就像印在真牌上的四种花）。
+ *
+ * 为什么不用 ♠♣♦♥ 字形：这四颗字在各字体里的字号占比、基线、字宽都不一样，
+ * 同一 fontSize 画出来梅花比红桃胖一圈、方块又细又小 —— 牌一多就是「大小不一」。
+ */
+/** 花梗（黑桃的三角、梅花的梯形）：单独一条子路径单独 fill，避免绕向抵消 */
+function stemPath(g, X, Y, axL, axR, baseHalf, yTop, yBottom) {
+  g.beginPath();
+  g.moveTo(X(axL), Y(yTop));
+  g.lineTo(X(axR), Y(yTop));
+  g.lineTo(X(baseHalf), Y(yBottom));
+  g.lineTo(X(-baseHalf), Y(yBottom));
+  g.closePath();
+  g.fill();
+}
+
+function suitShape(g, suit, cx, cy, s, color) {
+  if (!s || s <= 0) return;
+  const k = s / 100;               // 设计框 100 高 → 实际
+  const X = v => cx + v * k;
+  const Y = v => cy + v * k;
+  g.save();
+  g.fillStyle = color;
+  g.beginPath();
+  if (suit === 'd') {
+    // 方块：四边微弧的菱形（纯直线在高对比下像两块三角拼起来），宽 84
+    g.moveTo(X(0), Y(-50));
+    g.bezierCurveTo(X(9), Y(-26), X(30), Y(-8), X(42), Y(0));
+    g.bezierCurveTo(X(30), Y(8), X(9), Y(26), X(0), Y(50));
+    g.bezierCurveTo(X(-9), Y(26), X(-30), Y(8), X(-42), Y(0));
+    g.bezierCurveTo(X(-30), Y(-8), X(-9), Y(-26), X(0), Y(-50));
+    g.closePath();
+    g.fill();
+  } else if (suit === 'c') {
+    // 梅花：三圆相叠（每个圆独立子路径，否则会被连成一条折线），梗单独填
+    const r = 22 * k;
+    [[0, -25], [-25, 9], [25, 9]].forEach(([px, py]) => {
+      g.moveTo(X(px) + r, Y(py));
+      g.arc(X(px), Y(py), r, 0, Math.PI * 2);
+    });
+    g.fill();
+    // 梗要从三圆「中心那个洞」往上接住（顶到上圆的实心区里），
+    // 否则圆与梗交界处会露出白色缝或小三角缺口
+    stemPath(g, X, Y, -9, 9, 13, -14, 50);
+  } else if (suit === 's') {
+    // 黑桃：心形上下翻转（体 -50..27、宽 ±40，比红桃窄），底下接一根梗到 +50。
+    // 两瓣在中心收拢到 (0,26) 不留缺口，梗从 +24 起插进主体，交界处不会露白缝；
+    // 梗单独 fill：与主体同一次 fill 时两段子路径绕向相反，重叠区会被挖空。
+    g.moveTo(X(0), Y(-50));
+    g.bezierCurveTo(X(-15), Y(-33), X(-40), Y(-15), X(-40), Y(3));
+    g.bezierCurveTo(X(-40), Y(18), X(-26), Y(27), X(-11), Y(27));
+    g.bezierCurveTo(X(-4), Y(27), X(0), Y(26.5), X(0), Y(26));
+    g.bezierCurveTo(X(0), Y(26.5), X(4), Y(27), X(11), Y(27));
+    g.bezierCurveTo(X(26), Y(27), X(40), Y(18), X(40), Y(3));
+    g.bezierCurveTo(X(40), Y(-15), X(15), Y(-33), X(0), Y(-50));
+    g.closePath();
+    g.fill();
+    stemPath(g, X, Y, -8, 8, 6, 24, 50);
+  } else {
+    // 红桃：一颗心，宽 ±48、高 ±50
+    g.moveTo(X(0), Y(50));
+    g.bezierCurveTo(X(-16), Y(38), X(-48), Y(16), X(-48), Y(-8));
+    g.bezierCurveTo(X(-48), Y(-34), X(-32), Y(-50), X(-15), Y(-50));
+    g.bezierCurveTo(X(-5), Y(-50), X(0), Y(-43), X(0), Y(-34));
+    g.bezierCurveTo(X(0), Y(-43), X(5), Y(-50), X(15), Y(-50));
+    g.bezierCurveTo(X(32), Y(-50), X(48), Y(-34), X(48), Y(-8));
+    g.bezierCurveTo(X(48), Y(16), X(16), Y(38), X(0), Y(50));
+    g.closePath();
+    g.fill();
+  }
+  g.restore();
+}
+
+/**
+ * 扑克牌：code 形如 'As'/'Th'（引擎 cardToCode），'back' 或 null 画牌背。
+ *
+ * 牌面排版：点数在上、花色在下，竖向居中（不再堆「左上角数 + 小角花 + 中央大花」）。
+ * 小牌上三样东西挤在一起就是真机看到的「♦♣ 挤成一串」；两颗元素分带摆放，
+ * 从 28×38 的对手底牌到 52×74 的公共牌都是同一套比例，视觉体量一致。
+ * opt.tuck 传数字 = 牌底被座位面板盖住的高度，字与花都收进可见区，不再露出半个字。
+ */
 function card(g, x, y, w, h, code, o) {
   const opt = o || {};
   const c = theme.color;
@@ -179,26 +261,23 @@ function card(g, x, y, w, h, code, o) {
   } else {
     const rank = code[0] === 'T' ? '10' : code[0];
     const suit = code[1];
-    const glyph = SUIT_GLYPH[suit] || '';
     const color = fourColor ? (SUIT_FOUR[suit] || '#161b19')
       : (SUIT_RED[suit] ? c.red : '#161b19');
     roundRect(g, x, y, w, h, r, c.cardFace, highlight ? c.gold : c.cardFaceEdge, highlight ? 2 : 1);
-    // 牌面左上角：点数在上、花色在下；右下角重复花色；牌够大时再加中央大花色
-    const rankSize = Math.max(10, Math.round(h * (rank === '10' ? 0.29 : 0.36)));
-    const suitSize = Math.max(9, Math.round(h * 0.25));
-    const padX = Math.max(2, Math.round(w * 0.09));
-    const topY = y + Math.round(h * 0.19);
-    text(g, rank, x + padX, topY, { color, size: rankSize, weight: '700' });
-    text(g, glyph, x + padX, topY + Math.round(h * 0.2), { color, size: suitSize });
-    // 牌底会被座位面板压住的场景（对手底牌）跳过右下角花色，避免露出半个字
-    if (!opt.tuck) {
-      text(g, glyph, x + w - padX, y + h - Math.round(h * 0.19), { color, size: suitSize, align: 'right' });
-    }
-    if (w >= 30 && h >= 42) {
-      text(g, glyph, x + w / 2, y + h * 0.55, {
-        color, size: Math.round(Math.min(w, h) * 0.5), align: 'center'
-      });
-    }
+
+    // 可见区 = 牌高 - 被面板压掉的高度（对手底牌插在牌座里，底部看不见）
+    const tuck = typeof opt.tuck === 'number' ? opt.tuck
+      : (opt.tuck ? Math.round(h * 0.26) : 0);
+    const vh = Math.max(12, h - tuck);
+    const cx = x + w / 2;
+    const isTen = rank === '10';
+    // 点数占可见区 ~52%（「10」两位数字收窄到 44%，否则顶到牌边）；花色 ~32%
+    const rankSize = Math.max(9, Math.round(vh * (isTen ? 0.44 : 0.52)));
+    const suitSize = Math.max(7, Math.round(vh * 0.32));
+    text(g, rank, cx, y + Math.round(vh * 0.35), {
+      color, size: rankSize, weight: '700', align: 'center'
+    });
+    suitShape(g, suit, cx, y + Math.round(vh * 0.76), suitSize, color);
   }
   g.restore();
 }
@@ -282,5 +361,6 @@ function topBar(g, input, title, o) {
 
 module.exports = {
   beginFrame, roundRect, text, wrapText, button, panel, divider,
-  pill, card, avatar, chip, topBar, setFourColor, SUIT_GLYPH, SUIT_RED
+  pill, card, suitShape, avatar, chip, topBar,
+  setFourColor, SUIT_GLYPH, SUIT_RED
 };

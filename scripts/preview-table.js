@@ -88,6 +88,11 @@ class Recorder {
 
   lineTo(x, y) { this.d.push(`L ${round(x)} ${round(y)}`); }
 
+  /** Canvas 三次贝塞尔 → SVG 的 C 指令（花色路径要用） */
+  bezierCurveTo(x1, y1, x2, y2, x, y) {
+    this.d.push(`C ${round(x1)} ${round(y1)} ${round(x2)} ${round(y2)} ${round(x)} ${round(y)}`);
+  }
+
   closePath() { this.d.push('Z'); }
 
   /** 用折线近似圆弧；紧接在当前子路径后（否则填充轮廓会断成多段） */

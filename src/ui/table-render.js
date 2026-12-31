@@ -246,7 +246,7 @@ function renderGame(g, hit, scene) {
       for (let k = 0; k < 2; k++) {
         const code = visibleHole && visibleHole[k] !== undefined ? P.cardToCode(visibleHole[k]) : 'back';
         W.card(g, cx0 + k * (SEAT.oppCardW + 3), y - rise, SEAT.oppCardW, SEAT.oppCardH,
-          code, { tuck: true });
+          code, { tuck: SEAT.cardTuck });
       }
     }
 
@@ -902,15 +902,45 @@ function layoutChips(g, y, labels, opts) {  const o = opts || {};
 function renderLog(g, scene) {
   const log = (scene.game && scene.game.log) || [];
   if (!log.length) return;
-  const lines = log.slice(-2);
-  const x = 12, y = 372, w = 200, h = 46;
+  const x = 12, w = 208, bottom = 418, inner = w - 20, lh = 19;
+  const size = theme.font.xs;
+  // 从最新一条往下排，总共最多 3 行：摊牌行（含 5 张最佳牌）常超宽，
+  // 宁可折行也不要用 canvas 的 maxWidth 水平压缩——字被挤扁比换行难看得多。
+  const picked = [];
+  let rows = 0;
+  for (let i = log.length - 1; i >= 0 && rows < 3; i--) {
+    const str = '· ' + String(log[i].text);
+    const need = wrapRows(g, str, size, inner);
+    const use = Math.max(1, Math.min(need, 3 - rows));
+    picked.push({ e: log[i], str: str, lines: use });
+    rows += use;
+  }
+  picked.reverse();   // 画的时候旧的在上、新的在下
+  const h = 12 + rows * lh;
+  const y = bottom - h;
   W.panel(g, x, y, w, h, { radius: 8, fill: 'rgba(8,18,15,0.72)', stroke: 'rgba(42,86,70,0.75)' });
-  lines.forEach((e, i) => {
-    W.text(g, (i === 0 ? '· ' : '· ') + String(e.text), x + 10, y + 15 + i * 19, {
-      size: theme.font.xs, color: e.kind === 'win' ? C.green : (i === 0 ? C.text : C.muted),
-      maxWidth: w - 20
+  let cy = y + 15;
+  picked.forEach((p, i) => {
+    const newest = i === picked.length - 1;
+    W.wrapText(g, p.str, x + 10, cy, inner, lh, {
+      size: size, maxLines: p.lines,
+      color: p.e.kind === 'win' ? C.green : (newest ? C.text : C.muted)
     });
+    cy += p.lines * lh;
   });
+}
+
+/** 只算折几行（不画）：给日志面板定高度用 */
+function wrapRows(g, str, size, maxWidth) {
+  g.save();
+  g.font = `400 ${size}px ${theme.font.family}`;
+  let n = 1, line = '';
+  Array.from(String(str)).forEach(ch => {
+    const next = line + ch;
+    if (g.measureText(next).width > maxWidth && line) { n++; line = ch; } else { line = next; }
+  });
+  g.restore();
+  return n;
 }
 
 /** 教练卡（仅练习模式 AI 桌）：胜率/赔率结论 + 点击展开牌理 */

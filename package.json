@@ -1,6 +1,6 @@
 {
   "name": "game-theory-minigame",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "概率与博弈微信小游戏 — Canvas 2D + 场景栈架构，好友房 + AI 对战，含边池与牌力分析",
   "private": true,
   "scripts": {
@@ -8,12 +8,13 @@
     "upload": "node upload.js",
     "preview": "node upload.js --preview",
     "preview:table": "node scripts/preview-table.js",
-    "test": "node tests/test-core.js && node tests/test-minigame-runtime.js && node tests/test-cards.js && node tests/test-cloud-integration.js && node tests/test-room-sync.js && node tests/test-opponent-stats.js && node tests/test-sdk-load.js && node tests/test-store-seat-gap.js && node tests/test-highlights.js && node scripts/check-js-syntax.js && node scripts/check-minigame.js && node scripts/check-pack-rules.js && node scripts/check-cloud-migration.js",
+    "test": "node tests/test-core.js && node tests/test-minigame-runtime.js && node tests/test-cards.js && node tests/test-card-ui.js && node tests/test-cloud-integration.js && node tests/test-room-sync.js && node tests/test-opponent-stats.js && node tests/test-sdk-load.js && node tests/test-store-seat-gap.js && node tests/test-highlights.js && node scripts/check-js-syntax.js && node scripts/check-minigame.js && node scripts/check-pack-rules.js && node scripts/check-cloud-migration.js",
     "test:engine": "node tests/test-core.js",
     "test:runtime": "node tests/test-minigame-runtime.js",
     "test:opponents": "node tests/test-opponent-stats.js",
     "test:highlights": "node tests/test-highlights.js",
     "test:cards": "node tests/test-cards.js",
+    "test:card-ui": "node tests/test-card-ui.js",
     "test:cloud": "node tests/test-cloud-integration.js",
     "test:sdk": "node tests/test-sdk-load.js",
     "test:stores": "node tests/test-store-seat-gap.js",
