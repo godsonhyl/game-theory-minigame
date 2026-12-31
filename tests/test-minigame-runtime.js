@@ -1984,75 +1984,152 @@ pollT._pollFriend().then(async () => {
     }
   }
 
-  /* ---------- 26) 音效播放守卫：currentTime=0 不被挡、suspended 自动恢复 ---------- */
+  /* ---------- 26) 音效链路：PCM→WAV 落盘 + InnerAudioContext 槽位 + 静音键不跟随 ---------- */
   {
-    const hadWebAudio = 'createWebAudioContext' in global.wx;
-    const savedWebAudio = global.wx.createWebAudioContext;
-    const ev = { resumes: 0, oscCount: 0, starts: [], rejected: false };
-    const oscNode = {
-      type: '',
-      frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-      connect() {}, disconnect() {},
-      start(t) { ev.oscCount++; ev.starts.push(t); },
-      stop() {}
+    const sc26 = require('../logic/utils/settings').settings;
+    const prevSound26 = sc26.get().sound;
+    const had = {
+      env: 'env' in global.wx,
+      fs: 'getFileSystemManager' in global.wx,
+      inner: 'createInnerAudioContext' in global.wx,
+      opt: 'setInnerAudioOption' in global.wx
     };
-    const gainNode = {
-      gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} },
-      connect() {}, disconnect() {}
+    const saved = {
+      env: global.wx.env,
+      fs: global.wx.getFileSystemManager,
+      inner: global.wx.createInnerAudioContext,
+      opt: global.wx.setInnerAudioOption
     };
-    const ctxMock = {
-      state: 'suspended',
-      currentTime: 0,
-      destination: {},
-      createOscillator: () => oscNode,
-      createGain: () => gainNode,
-      resume() {
-        ev.resumes++;
-        this.state = 'running';
-        this.currentTime = 0.5;
-        return Promise.resolve();
+    const files = {};
+    const mkdirs = [];
+    const fsMock = {
+      mkdirSync(d) { mkdirs.push(d); },
+      accessSync(path) { if (!files[path]) throw new Error('ENOENT'); },
+      writeFileSync(path, buf) {
+        // 复制一份 Uint8Array，便于后面按字节校验 WAV 头
+        files[path] = new Uint8Array(buf.slice ? buf.slice(0) : buf);
       }
     };
-    global.wx.createWebAudioContext = () => ctxMock;
+    const ctxs = [];
+    let optionArg = null;
+    global.wx.env = { USER_DATA_PATH: '/usr' };
+    global.wx.getFileSystemManager = () => fsMock;
+    global.wx.createInnerAudioContext = () => {
+      const a = {
+        src: '', volume: 1, plays: 0, stops: 0,
+        play() { this.plays++; },
+        stop() { this.stops++; },
+        onError() {}
+      };
+      ctxs.push(a);
+      return a;
+    };
+    global.wx.setInnerAudioOption = o => { optionArg = o; };
+    sc26.set({ sound: true });
+
     const sfxPath = require.resolve('../logic/utils/sfx');
     const prevCached = require.cache[sfxPath];
-    delete require.cache[sfxPath];          // 重新加载以拿到干净的模块状态（ctx=null）
+    delete require.cache[sfxPath];
     const fresh = require('../logic/utils/sfx');
     try {
-      ok(fresh.diag().api === true && fresh.diag().created === false,
-        'diag：report API 可用且尚未创建上下文（不主动创建）');
-      ok(fresh.unlock() === true && ev.resumes === 1, 'unlock：suspended 上下文触发 resume');
-      await Promise.resolve();             // 让 resume 的 then 落地（resuming 节流复位）
-      ok(fresh.diag().state === 'running', 'unlock 后上下文进入 running');
+      const names = fresh.names();
+      ok(names.length === 23 && fresh.has('chip') && fresh.has('champion') && fresh.has('riverCard'),
+        '音色清单 23 个且均为新链路可用（' + names.length + '）');
+      ok(fresh.diag().api === true && fresh.diag().ready === false && fresh.diag().mode === 'none',
+        'diag：能力可用、尚未初始化（不主动创建槽位）');
 
-      // 旧实现 `if (!t0) return` 会在 currentTime===0 时挡掉所有播放（真机静音根因）
-      ctxMock.currentTime = 0;
-      const before26 = ev.oscCount;
-      fresh.play('click');
-      ok(ev.oscCount > before26, 'currentTime 为 0 时 play 仍调度振荡器（不被时钟守卫拦掉）');
-      ok(ev.starts.length > 0 && ev.starts[ev.starts.length - 1] >= 0.01,
-        '排程起始时间不早于 currentTime（base+0.01）');
+      // 合成产物：峰值归一化到 0.9，采样率 22050
+      const rv = fresh.render('raise');
+      let peak26 = 0;
+      for (let i = 0; i < rv.samples.length; i++) {
+        const a = Math.abs(rv.samples[i]);
+        if (a > peak26) peak26 = a;
+      }
+      ok(rv.sr === 22050 && peak26 > 0.88 && peak26 <= 0.9001,
+        '合成：raise 采样率 22050、峰值归一化到 0.9（实测 ' + peak26.toFixed(4) + '）');
+      ok(Math.abs(rv.samples.length - Math.ceil((fresh.names().indexOf('raise') >= 0 ? 0.35 + 0.04 : 0) * 22050)) <= 2,
+        '合成：缓冲长度 = (dur + 0.04) × 采样率');
 
-      // 被系统暂停（切后台/来电）后 play 会尝试恢复
-      ctxMock.state = 'suspended';
-      const rBefore = ev.resumes;
-      fresh.play('click');
-      await Promise.resolve();
-      ok(ev.resumes === rBefore + 1, 'suspended 状态下 play 会主动尝试 resume');
+      // unlock：写全局音频选项（不跟随静音键）+ 预热 23 个 wav 文件
+      ok(fresh.unlock() === true, 'unlock 初始化成功');
+      ok(optionArg && optionArg.obeyMuteSwitch === false && optionArg.mixWithOther === true,
+        'setInnerAudioOption：obeyMuteSwitch=false（iOS 静音键不静音）+ mixWithOther=true');
+      ok(mkdirs.indexOf('/usr/sfx_poker_v1') >= 0, '在 USER_DATA_PATH 下创建音效缓存目录');
+      const wavNames = Object.keys(files).filter(k => /\.wav$/.test(k));
+      ok(wavNames.length === 23 && files['/usr/sfx_poker_v1/click.wav'],
+        '预热把 23 个音效写成 wav 落盘（' + wavNames.length + ' 个）');
 
-      // resume 被拒绝（无手势）：静默不抛错，不影响牌局
-      ctxMock.state = 'suspended';
-      ctxMock.resume = () => { ev.rejected = true; return Promise.reject(new Error('no gesture')); };
+      // WAV 头校验：click.wav（16-bit / 22050Hz / 单声道 PCM）
+      const w = files['/usr/sfx_poker_v1/click.wav'];
+      const dv = new DataView(w.buffer, w.byteOffset, w.byteLength);
+      const tag = (o, n) => String.fromCharCode.apply(null, Array.prototype.slice.call(w.subarray(o, o + n)));
+      const dataLen = dv.getUint32(40, true);
+      ok(tag(0, 4) === 'RIFF' && tag(8, 4) === 'WAVE' && tag(12, 4) === 'fmt ' && tag(36, 4) === 'data',
+        'WAV 头：RIFF/WAVE/fmt /data 标记齐全');
+      ok(dv.getUint16(20, true) === 1 && dv.getUint16(22, true) === 1 && dv.getUint16(34, true) === 16,
+        'WAV 头：PCM(1) / 单声道(1) / 位深 16');
+      ok(dv.getUint32(24, true) === 22050 && dv.getUint32(28, true) === 22050 * 2 && dv.getUint16(32, true) === 2,
+        'WAV 头：采样率 22050、字节率 SR×2、块对齐 2');
+      ok(dataLen === w.byteLength - 44 && dataLen % 2 === 0 && dataLen > 0,
+        'WAV data 长度与实际字节一致且为 16-bit 对齐');
+      let maxAbs = 0;
+      for (let i = 44; i + 1 < w.byteLength; i += 2) {
+        const v = Math.abs(dv.getInt16(i, true));
+        if (v > maxAbs) maxAbs = v;
+      }
+      ok(maxAbs > 29000 && maxAbs <= 29492, 'WAV 采样峰值接近 0.9×32767 且未削波（' + maxAbs + '）');
+
+      // 播放：槽位懒创建、轮转复用（最多 6 个），音效音量写入槽位
+      ok(fresh.play('click') === true && ctxs.length === 6 && ctxs[0].plays === 1,
+        'play：首次播放一次性铺满 6 个槽位，首槽开始 play');
+      ok(ctxs[0].src === '/usr/sfx_poker_v1/click.wav' && Math.abs(ctxs[0].volume - 0.55) < 1e-6,
+        '槽位：src 指向本地 wav，音量取 click 的 0.55');
+      for (let i = 0; i < 7; i++) fresh.play('deal');
+      ok(ctxs.length === 6, '槽位上限 6：连续播放 8 次只创建 6 个实例（' + ctxs.length + '）');
+      const totalPlays = ctxs.reduce((n, a) => n + a.plays, 0);
+      ok(totalPlays === 8, '槽位轮转：8 次播放全部落到槽位（' + totalPlays + '）');
+      ok(ctxs.some(a => a.src === '/usr/sfx_poker_v1/deal.wav' && a.stops >= 1),
+        '换文件时先 stop 再 play，复用槽位不叠音');
+      ok(fresh.diag().files === 23 && fresh.diag().slots === 6 && fresh.diag().played === 8 && fresh.diag().mode === 'inner',
+        'diag：files=23 / slots=6 / played=8 / mode=inner');
+
+      // 重复 unlock / 再次 play 不重复落盘：写盘次数应保持不变
+      let writes = 0;
+      const origWrite = fsMock.writeFileSync;
+      fsMock.writeFileSync = function (p2, b2) { writes++; return origWrite.call(fsMock, p2, b2); };
+      fresh.unlock();
+      fresh.play('win');
+      ok(writes === 0, '已落盘的音效不重复合成写盘（跨次启动直接复用）');
+      fsMock.writeFileSync = origWrite;
+
+      // 设置里关掉音效 → 静默且不触发播放
+      sc26.set({ sound: false });
+      const playsBefore = ctxs.reduce((n, a) => n + a.plays, 0);
+      ok(fresh.play('click') === false && ctxs.reduce((n, a) => n + a.plays, 0) === playsBefore,
+        'settings.sound=false 时 play 静默返回 false（不占用槽位）');
+      ok(fresh.demo() === false, '静音时 demo 试听也不播');
+      sc26.set({ sound: true });
+      ok(fresh.demo() === true, '开启后 demo 试听返回 true（三连音）');
+
+      // 没有 InnerAudioContext 的环境：全部静默降级不抛错
+      delete global.wx.createInnerAudioContext;
+      delete require.cache[sfxPath];
+      const degraded = require('../logic/utils/sfx');
       let threw26 = false;
-      try { fresh.play('click'); } catch (e) { threw26 = true; }
-      await Promise.resolve();
-      await Promise.resolve();
-      ok(!threw26 && ev.rejected, 'resume 被拒绝时 play 静默不抛错');
+      try {
+        ok(degraded.diag().api === false && degraded.play('click') === false && degraded.unlock() === false,
+          '无 InnerAudio 能力：play/unlock 静默返回 false');
+      } catch (e) { threw26 = true; }
+      ok(!threw26, '无音频能力时不抛错');
+      ok(degraded.names().length === 23, '降级环境音色清单仍可枚举（代码校验用）');
     } finally {
-      delete require.cache[sfxPath];       // 丢弃 mock 实例，避免污染其它引用
+      delete require.cache[sfxPath];
       if (prevCached) require.cache[sfxPath] = prevCached;
-      if (hadWebAudio) global.wx.createWebAudioContext = savedWebAudio;
-      else delete global.wx.createWebAudioContext;
+      sc26.set({ sound: prevSound26 });
+      if (had.env) global.wx.env = saved.env; else delete global.wx.env;
+      if (had.fs) global.wx.getFileSystemManager = saved.fs; else delete global.wx.getFileSystemManager;
+      if (had.inner) global.wx.createInnerAudioContext = saved.inner; else delete global.wx.createInnerAudioContext;
+      if (had.opt) global.wx.setInnerAudioOption = saved.opt; else delete global.wx.setInnerAudioOption;
     }
   }
 

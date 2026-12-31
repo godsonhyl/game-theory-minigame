@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.9',
-  desc: '修音效真机无声：去掉 currentTime 守卫 + suspended 自动恢复 + 设置里开关音效可试听/看状态',
+  version: '0.6.0',
+  desc: '音效链路换为 PCM→WAV 落盘 + InnerAudioContext 六槽位，obeyMuteSwitch=false 不跟随 iOS 静音键',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

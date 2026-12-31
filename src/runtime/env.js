@@ -191,7 +191,7 @@ function setClipboard(text) {
   if (wx && wx.setClipboardData) wx.setClipboardData({ data: String(text) });
 }
 
-/** 在用户手势栈内解锁 WebAudio（共享 sfx.js 要求） */
+/** 在用户手势栈内初始化音效并预热（sfx.js：InnerAudio + WAV 落盘，首次触控建缓存） */
 function unlockAudio() {
   try { require('../../logic/utils/sfx').unlock(); } catch (e) { /* 静默降级 */ }
 }

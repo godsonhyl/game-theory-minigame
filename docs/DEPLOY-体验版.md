@@ -89,8 +89,9 @@ cmp core/poker-core.js miniprogram/core/poker-core.js   →  引擎双副本一�
 | 牌桌布局 | 对手手牌**不遮挡**底池注码与公共牌；中央盘面压住牌背 |
 | 开始按钮 | 等待室「开始游戏」**不折行**，主标题+副提示两行（不足 2 人时显示「至少 2 人」） |
 
-> 音效验证要点（历史遗留）：**必须先点一下屏幕**。WebAudio 上下文需用户手势 `resume()`
-> 才进入 running，否则静默无声且不报错。
+> 音效验证要点：链路为「PCM→WAV 落盘 + InnerAudioContext」（`obeyMuteSwitch:false`，静音键不静音）。
+> 首次触控会在 `wxfile://usr/sfx_poker_v1/` 预热 23 个 WAV（约 250KB）；真机仍无声先看媒体音量，
+> 再看 vConsole 的 `[sfx] ready / play xxx / inner error` 日志，以及设置面板「音效」项的提示。
 
 ## 六、上传所需凭据（当前阻塞点）
 
