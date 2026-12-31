@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.5.6',
-  desc: '单手结算单（每手结束展示各玩家盈亏）+ 5 秒自动开下一手',
+  version: '0.5.7',
+  desc: '单手结算单按钮底部居中 + 结算单预览基线（6 人/9 人）',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

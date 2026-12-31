@@ -41,7 +41,7 @@
 9. **教学层只服务练习模式**：教练建议（`P.advise(..., { practiceMode: true })` + `advisor`）在 `mode !== 'ai'` 或 `remoteMode` 时一律返回 null，与引擎侧 `practiceMode` 闸门构成双保险；对手读数卡吃 `logic/utils/opponent-stats.js`（本桌滚动统计，VPIP 一手只计一次、盲注与过牌不计），好友房同样可用（只是给的是真人数据）。长按判定在 `InputManager.onTouchEnd` 里按按住时长完成，没有定时器。
 10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-render.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
 11. **配色与牌面样式只在 `src/runtime/theme.js` + `widgets.card()`**：新增颜色先看 `theme.color` 有没有现成键，不要在渲染代码里写死十六进制；牌面的花色一律用 `widgets.suitShape()` 矢量画（**不要**改回 ♠♣♦♥ 字体字形——各字体字号占比/基线不同，四花会大小不一）；`card()` 的 `opt.tuck` 传**数字**（被面板压住的像素高），字与花都收进可见区，`npm run test:card-ui` 守这条。
-12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 12 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
+12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 14 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满、单手结算单 6 人 / 9 人）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
 13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && !!params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。涨盲有封顶 `sngBlindCap()` = `max(初始bb=30, min(30×16, buyIn/2))`（=480），到达后 `sngBlindCapped=true` 只 toast 一次并停止翻倍；涨盲间隔文案统一走 `table-format.fmtMinutes()`（秒→「N 秒 / N 分钟 / N.N 分钟」）。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
 14. **等待室预建的 `game` 不能直接开打**：`_pollFriend` 在 waiting 阶段会 `_buildGame()` 预建一份「只有房主在座」的局并用它渲染座位，房主点开局时必须 `startGame({ humanSeats, names })` 按云端在线行（`roomSync.poll` 的 `isOnline`）**重建**，否则新入座的好友仍是 `sittingOut` → `startHand` 报人数不足（SNG 下还会误走终局名次）。`startHand` 失败时 SNG 走 `_abortToWaiting()` 退回等待室，**不要**调 `_sngDetectEliminations/_sngFillMissingPlaces`。
 15. **`wx.showActionSheet` 最多 6 项**：超过真机直接 `fail`（表现为点了没反应）。菜单超过 5 个可选项时按「5 个 + 1 个翻页/返回」分页（见 `HomeScene._myRooms(page)`），索引严格按当前页 `list` 取。AI 对战入口是两步选择（先难度 3 档、再人数 5 档 `[2,4,6,8,9]`），均 ≤6 项。
@@ -62,8 +62,8 @@ npm run test:engine      # 403 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
-npm run preview:table    # 渲染 12 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.5.6.zip（主包上限 4MB）
+npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
+npm run pack             # 生成 dist/game-theory-minigame-0.5.7.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

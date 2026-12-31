@@ -1666,6 +1666,10 @@ pollT._pollFriend().then(async () => {
     ok(handSettlementLayout(0).h === handSettlementLayout(1).h
       && handSettlementLayout(12).h === handSettlementLayout(9).h,
       'handSettlementLayout：行数越界夹取 1~9');
+    // 底部操作区：按钮上下留白相等（垂直居中），不再上贴分隔线
+    ok(L24_9.btn.y - L24_9.footerY === L24_9.y + L24_9.h - (L24_9.btn.y + L24_9.btn.h)
+      && L24_9.hintY === L24_9.btn.y + L24_9.btn.h / 2,
+      'handSettlementLayout：下一手按钮在底部区垂直居中、倒计时与按钮同基线');
 
     // 24.6 渲染：本地权威端每手结束弹结算单（文本 + 命中区 + 点「下一手」开新一手）
     const texts24 = [];

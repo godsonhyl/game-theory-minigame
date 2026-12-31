@@ -490,13 +490,15 @@ function handSettlementLayout(rowCount) {
       won: x + HAND_SETTLE.cols.won,
       net: x + HAND_SETTLE.cols.net
     },
+    // 按钮在底部区（h-46 ~ h）内垂直居中：上下各 8px，独占整条底部操作区
+    // 的视觉重心（旧值 y+h-44 上留 2 下留 14，按钮贴分隔线显偏）。
     btn: {
       x: x + w - HAND_SETTLE.padX - HAND_SETTLE.btnW,
-      y: y + h - 44,
+      y: y + h - HAND_SETTLE.footerH + Math.round((HAND_SETTLE.footerH - HAND_SETTLE.btnH) / 2),
       w: HAND_SETTLE.btnW, h: HAND_SETTLE.btnH
     },
     hintX: x + HAND_SETTLE.padX,
-    hintY: y + h - 29
+    hintY: y + h - HAND_SETTLE.footerH + HAND_SETTLE.footerH / 2
   };
 }
 
