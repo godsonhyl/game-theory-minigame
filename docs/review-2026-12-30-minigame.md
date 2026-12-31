@@ -319,6 +319,23 @@ this.sb = Math.round(this.bb / 2);
 
 ### 8.4 回归
 
-`npm test` 全绿：engine 372 / **runtime 159** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 256.7 KB（压缩后，上限 4MB）。
+`npm test` 全绿：engine 372 / **runtime 165** / cards 138 / cloud 47 / room-sync 81 / opponent-stats 23 / sdk 12 / store 46 / highlights 20 / 语法 74 文件 / check-minigame 18 / pack-rules 22 / cloud-migration 38。`npm run pack` → 44 文件 / 257.5 KB（压缩后，上限 4MB）。
 
 预览图见 `docs/ui-preview/`（01~06）。暂未处理：`renderLog` 仍只显示 2 行（旧版信息量问题，等宽高定了再谈滚动）；右中那个孤立手柄图标不是本项目绘制，判断为开发者工具的调试覆盖物。
+
+### 8.5 好友房轮询改成自适应档位
+
+动作高亮做完才发现镜像端有个硬伤：轮询固定 1500ms，而脉冲窗口只有 1.4s，好友端有相当概率**整段错过**，动作会直接以常态 pill 出现（不闪）。反过来全程压到 600ms 又不划算——等待室里没人动，白烧云调用和电量。
+
+改成一次性 `setTimeout` 自调度（`_syncStep()`），每轮按当下状态换节奏：
+
+| 状态 | 间隔 | 理由 |
+| --- | --- | --- |
+| 轮到我行动 / 我的动作刚上行（`pendingAct`） | 600ms | 房主消化要快，否则玩家以为卡死 |
+| 本手进行中、别人在行动 | 900ms | 短于 1.4s 高亮窗口，跟上动作标签 |
+| 本手已结束、等开下一手 | 1500ms | 视觉上没有时效需求 |
+| 等待室 / 无对局 | 2500ms | 省云调用 |
+
+连续失败按 `200ms/次` 退避（上限 +800ms），网络抖动时不把重试打满。顺带修掉一个隐患：原来 `setInterval` 的句柄被丢进 `this.timers` 里用 `clearTimeout` 清——**clearTimeout 清不掉 interval**，离房后轮询其实还在跑（只是靠 `this.destroyed` 短路）。自调度的 `setTimeout` 链天然被 `_clearTimers` 收干净。
+
+测试加 5 条档位断言（轮到我 / 别人行动 / 本手结束 / 待消化 / 等待室）+ 1 条「跟拍档位必须短于 1.4s 高亮窗口」。这组断言里还顺手修了一个自己埋的坑：`flashPhase(Date.now())` 断言「相位恰好为 0」会因毫秒抖动偶发失败（`npm test` 里挂、单跑却过），改成传显式 `now`。

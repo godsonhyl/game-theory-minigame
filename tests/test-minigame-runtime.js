@@ -119,12 +119,13 @@ gTag.startHand();
 ok(Object.keys(actionTags(gTag)).length === 0, '换手后动作标签清空，不残留上一手');
 
 /* ---------- 2c) 动作脉冲高亮的时间窗口 ---------- */
-ok(flashPhase(Date.now()) === 0, '刚发生的动作相位为 0（满亮）');
-const midPhase = flashPhase(Date.now() - FLASH_MS / 2);
-ok(midPhase > 0.4 && midPhase < 0.6, '半程相位≈0.5（' + (midPhase || 0).toFixed(2) + '）');
-ok(flashPhase(Date.now() - FLASH_MS - 100) === null, '超出窗口不再闪');
-ok(flashPhase(Date.now() + 1000) === null, '对端时钟超前超出容差时不闪（避免永久闪烁）');
-ok(flashPhase(0) === null, '没有时间戳（旧存档）不闪');
+// 用显式 now 断言，避免 Date.now() 抖动把「相位必须为 0」变成偶发失败
+const T0 = 1700000000000;
+ok(flashPhase(T0, T0) === 0, '刚发生的动作相位为 0（满亮）');
+ok(flashPhase(T0, T0 + FLASH_MS / 2) === 0.5, '半程相位 0.5');
+ok(flashPhase(T0, T0 + FLASH_MS + 1) === null, '超出窗口不再闪');
+ok(flashPhase(T0, T0 - 1000) === null, '对端时钟超前超出容差时不闪（避免永久闪烁）');
+ok(flashPhase(0, T0) === null, '没有时间戳（旧存档）不闪');
 
 /* ---------- 3) 场景栈与绘制 ---------- */
 mgr.reLaunch(HomeScene);
@@ -224,6 +225,24 @@ mirror.game.loadSnapshot(mirrorSnap, 2, {
 ok(mirror.game.players[0].seat === 0, '镜像后本地 0 号位排在数组首位（我在底部）');
 ok(mirror.game.players[0].name === '玩家2', '底部座位是「我」而非房主（isMe 判定与数组下标一致）');
 ok(mirror.game.actionSeat === 0, '镜像端轮到我时 actionSeat 映射为本地 0');
+
+// 7.1b 好友房轮询节奏按状态分档（固定 1500ms 会整段错过 1.4s 动作高亮）
+const SY = require('../logic/utils/room-sync').SYNC;
+mirror.pendingAct = false;
+ok(mirror._syncDelay() === SY.POLL_FAST_MS, '轮到我行动 → 600ms 快档');
+mirror.game.actionSeat = 2;
+ok(mirror._syncDelay() === SY.POLL_ACTIVE_MS, '别人在行动 → 900ms 跟拍动作');
+mirror.game.result = { winners: [1], awards: [] };
+ok(mirror._syncDelay() === SY.POLL_SLOW_MS, '本手结束等开下一手 → 1500ms');
+mirror.game.result = null;
+mirror.game.actionSeat = 0;
+mirror.pendingAct = true;
+ok(mirror._syncDelay() === SY.POLL_FAST_MS, '动作刚上行等房主消化 → 600ms');
+mirror.pendingAct = false;
+mirror.phase = 'waiting';
+ok(mirror._syncDelay() === SY.POLL_IDLE_MS, '等待室 → 2500ms 省云调用');
+mirror.phase = 'playing';
+ok(SY.POLL_ACTIVE_MS < 1400, '跟拍档位短于动作高亮窗口（1.4s），镜像端不会漏看');
 
 // 7.2 好友端轮到自己必须有行动按钮（此前被 !remoteMode 屏蔽，整手卡死）
 mgr.step(0.016);

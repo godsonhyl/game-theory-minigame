@@ -223,11 +223,44 @@ class TableScene extends Scene {
     if (this.syncTimer) return;
     this.lastSeqAt = Date.now();
     this.syncStartedAt = this.lastSeqAt;
-    this.syncTimer = setInterval(() => {
-      if (!this.destroyed) this._pollFriend().catch(e => console.error('[table] 同步失败', e && e.message));
-    }, roomSync.SYNC.POLL_MS);
-    this.timers.push(this.syncTimer);
-    this._pollFriend().catch(e => console.error('[table] 首次同步失败', e && e.message));
+    this.syncTimer = true;   // 标记「循环在跑」：真正的中断由 _clearTimers 统一清
+    this.syncErrors = 0;
+    this._syncStep();
+  }
+
+  /**
+   * 好友房的轮询节奏（自适应档位）。
+   * 固定 1500ms 的老做法会整段错过 1.4s 的动作脉冲高亮，而一直 600ms 又把云调用
+   * 和电量烧在等待室里。所以按「现在最需要什么时效」分四档：
+   *   轮到我 / 我的动作刚上行 → 600ms（房主消化要快，否则会以为卡住）
+   *   本手进行中、别人在行动     → 900ms（跟上动作标签）
+   *   本手已结束、等开下一手     → 1500ms
+   *   等待室 / 无对局            → 2500ms
+   * 连续失败按 200ms/次退避（上限 +800ms），网络抖时不至于把重试打满。
+   */
+  _syncDelay() {
+    const S = roomSync.SYNC;
+    if (this.pendingAct) return S.POLL_FAST_MS;
+    if (this.phase === 'waiting' || !this.game) return S.POLL_IDLE_MS;
+    if (this.game.result) return S.POLL_SLOW_MS;
+    if (this.game.actionSeat === 0) return S.POLL_FAST_MS;
+    if (this.game.actionSeat >= 0) return S.POLL_ACTIVE_MS;
+    return S.POLL_SLOW_MS;
+  }
+
+  // 一次性 setTimeout 自调度，而不是 setInterval：每轮都能按当下状态换节奏
+  _syncStep() {
+    if (this.destroyed) return;
+    this._pollFriend().then(() => {
+      if (this.syncErrors) this.syncErrors = 0;
+    }).catch(e => {
+      this.syncErrors = (this.syncErrors || 0) + 1;
+      console.error('[table] 同步失败', e && e.message);
+    }).then(() => {
+      if (this.destroyed) return;
+      const backoff = Math.min(800, (this.syncErrors || 0) * 200);
+      this._later(() => this._syncStep(), this._syncDelay() + backoff);
+    });
   }
 
   /**

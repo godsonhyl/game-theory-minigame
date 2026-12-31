@@ -35,7 +35,13 @@ const { cloud } = require('./cloud');
 const T_SEATS = 'poker_room_seats';
 
 const SYNC = {
-  POLL_MS: 1500,           // 房主轮询好友动作的间隔
+  POLL_MS: 1500,           // 兼容旧值：默认（未分档时）轮询间隔
+  // 自适应轮询档位：镜像端要看见动作高亮（1.4s 窗口），固定 1500ms 会整段错过，
+  // 所以按「是否有人在行动」分档，闲时降频省电量与云调用
+  POLL_FAST_MS: 600,       // 轮到我行动 / 我的动作刚上行（等房主消化）
+  POLL_ACTIVE_MS: 900,     // 本手进行中、别人在行动（要跟上动作标签）
+  POLL_SLOW_MS: 1500,      // 本手已结束、等开下一手
+  POLL_IDLE_MS: 2500,      // 等待室 / 没有对局
   HEARTBEAT_MS: 5000,      // 心跳间隔
   OFFLINE_MS: 15000,       // 超过该时长无心跳视为离线，释放座位
   ACTION_TIMEOUT_SEC: 30,  // 远端好友行动超时：房主代弃牌，防卡死

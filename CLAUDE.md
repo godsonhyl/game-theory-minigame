@@ -34,7 +34,7 @@
 2. **场景栈替代页面路由**：`src/runtime/scene.js` 的 `SceneManager` 管理 `push/replace/back/reLaunch` 与 rAF 主循环；每个场景继承 `Scene`，实现 `onEnter/onExit/update/draw`，通过 `this.router` 访问路由与 wx 封装。
 3. **设计坐标 926×428 横屏**：`GameCanvas` 等比缩放居中，所有场景用固定设计坐标绘制；`InputManager` 每帧收集命中区，触摸抬手（位移 < 16px）逆序命中触发。
 4. **小游戏无 DOM input**：昵称 / 房号 / 自定义加注额通过 `wx.showModal({ editable: true })` 输入（`env.prompt`）。隐私声明据此收紧为仅 `Clipboard`（见 `tests/fixtures/privacy.json`）。
-5. **好友房同步**：`TableScene` 复用 `logic/utils/room-sync.js` 的轮询模型。房主即房间 owner（`myRoomSeat=0`），按 `rowSeat` 直接映射引擎座位，并把云端在线真人行同步到 `isHuman`（决定 snapshot 底牌下发与 AI 调度跳过）；好友自选空位、镜像 `loadSnapshot`、动作经 `pushAction` 上行。
+5. **好友房同步**：`TableScene` 复用 `logic/utils/room-sync.js` 的轮询模型，间隔按状态自适应（`_syncDelay()`：轮到我 / 动作待消化 600ms、别人在行动 900ms、本手结束 1500ms、等待室 2500ms，连续失败 200ms/次退避）。房主即房间 owner（`myRoomSeat=0`），按 `rowSeat` 直接映射引擎座位，并把云端在线真人行同步到 `isHuman`（决定 snapshot 底牌下发与 AI 调度跳过）；好友自选空位、镜像 `loadSnapshot`、动作经 `pushAction` 上行。
 6. **合规红线不变**：`advise()` 仅练习模式；产品内无充值、无房卡买卖；棋牌版号 / ICP 为上架前置条件（见 README §0）。
 7. **好友端也是可操作端**：`remoteMode` 只表示"非权威端"，不等于"只读"。镜像端轮到自己时照常渲染行动栏，动作经 `roomSync.pushAction` 上行、由房主 `_act` 应用；上行期间 `pendingAct` 锁按钮（房主消化或 6s 超时解锁），避免重复提交。房主广播的 state 里带 `legal`（当前行动者合法性），镜像端经 `loadSnapshot` 存到 `game.remoteLegal`，`TableScene._legal()` 优先用它——镜像自己算不出"短全下封锁加注权"这类细节。
 8. **设置五项必须走 `settings.js`**：`fourColor / sound / vibrate / animation / aiUnlimited`，UI 入口是 `src/ui/settings-sheet.js`（牌桌顶栏「设置」与首页「牌桌设置」共用）。音效开关由 `sfx.play()` 统一读取，不要在调用点各自判断；历史遗留的 `soundOn` 键已废弃。
