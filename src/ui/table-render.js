@@ -118,6 +118,27 @@ function drawEmptySeat(g, pos) {
   });
 }
 
+/**
+ * 牌桌底径向渐变按 ctx 缓存：底色/半径是静态的，每帧重建 + 3 次 addColorStop
+ * 纯属浪费（Canvas 渐变对象与创建它的 context 绑定，所以用 WeakMap 按 ctx 存；
+ * 拿不到/创建失败时返回 null，调用方退化为纯色兜底）。
+ */
+const feltGradCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+function feltGradient(g) {
+  if (!feltGradCache) return null;
+  try {
+    let grad = feltGradCache.get(g);
+    if (!grad) {
+      grad = g.createRadialGradient(CX, CY - 20, 20, CX, CY, 380);
+      grad.addColorStop(0, C.feltInner);
+      grad.addColorStop(0.7, C.felt);
+      grad.addColorStop(1, C.feltEdge);
+      feltGradCache.set(g, grad);
+    }
+    return grad;
+  } catch (e) { return null; }
+}
+
 function renderTable(g, input, scene) {
   const r = scene.router;
   const mgr = r._manager;
@@ -130,11 +151,8 @@ function renderTable(g, input, scene) {
   g.save();
   g.fillStyle = C.bg;
   g.fillRect(0, 0, theme.DESIGN_W, theme.DESIGN_H);
-  const grad = g.createRadialGradient(CX, CY - 20, 20, CX, CY, 380);
-  grad.addColorStop(0, C.feltInner);
-  grad.addColorStop(0.7, C.felt);
-  grad.addColorStop(1, C.feltEdge);
-  g.fillStyle = grad;
+  const grad = feltGradient(g);
+  g.fillStyle = grad || C.felt;
   g.beginPath();
   g.ellipse(CX, CY, 372, 168, 0, 0, Math.PI * 2);
   g.fill();
@@ -462,14 +480,16 @@ function renderGame(g, hit, scene) {
  * 单手结算单布局（渲染与单测共用）：按玩家行数自适应该卡高度，纵向居中在
  * 顶栏（46）以下的可视区。卡内分四段：标题行 → 公共牌带（5 张）→ 列表头 →
  * 玩家行（每行：玩家名 + 两张底牌 + 牌型/结果 + 投入/赢得/盈亏）→ 底部操作区。
- * 最多 9 行时 h=368、y=53、底边 421，仍在 926×428 内；1 行时 h=160 居中。
+ * 最多 9 行时 h=378、y=48、底边 426，仍在 926×428 内（上下各留 2px）；1 行时 h=154 居中。
+ * 每行底牌 20×26（9 人桌 18×23 时花色几乎分不清，放大到 20×26 并把行高 26→28），
+ * 头部压紧 4px（84）、底部 42，9 行总高 84+252+42=378 仍不超屏。
  * 改行高/列位必须同步 tests/test-minigame-runtime.js 的 handSettlementLayout 断言。
  */
 const HAND_SETTLE = {
-  w: 520, headerH: 88, rowH: 26, footerH: 46, padX: 16,
+  w: 520, headerH: 84, rowH: 28, footerH: 42, padX: 16,
   boardW: 26, boardH: 36, boardGap: 5,
-  cardW: 18, cardH: 23, cardGap: 2,
-  cols: { cards: 96, hand: 142, commit: 300, won: 396, net: 504 },
+  cardW: 20, cardH: 26, cardGap: 2,
+  cols: { cards: 92, hand: 140, commit: 300, won: 396, net: 504 },
   btnW: 96, btnH: 30
 };
 
@@ -484,10 +504,10 @@ function handSettlementLayout(rowCount) {
   return {
     w, h, x, y,
     rowH: HAND_SETTLE.rowH,
-    titleY: y + 18,
+    titleY: y + 15,
     // 公共牌带：卡内左侧「公共牌」标签，右侧 5 个牌位（与每行底牌列左对齐）
-    boardLabelY: y + 48,
-    boardY: y + 30,
+    boardLabelY: y + 40,
+    boardY: y + 25,
     boardW: HAND_SETTLE.boardW,
     boardH: HAND_SETTLE.boardH,
     boardGap: HAND_SETTLE.boardGap,
@@ -495,8 +515,8 @@ function handSettlementLayout(rowCount) {
     cardW: HAND_SETTLE.cardW,
     cardH: HAND_SETTLE.cardH,
     cardGap: HAND_SETTLE.cardGap,
-    colHeaderY: y + 76,
-    dividerY: y + 84,
+    colHeaderY: y + 71,
+    dividerY: y + 78,
     rowsY: y + HAND_SETTLE.headerH,
     footerY: rowsBottom,
     cols: {
@@ -507,8 +527,8 @@ function handSettlementLayout(rowCount) {
       won: x + HAND_SETTLE.cols.won,
       net: x + HAND_SETTLE.cols.net
     },
-    // 按钮在底部区（h-46 ~ h）内垂直居中：上下各 8px，独占整条底部操作区
-    // 的视觉重心（旧值 y+h-44 上留 2 下留 14，按钮贴分隔线显偏）。
+    // 按钮在底部区（h-42 ~ h）内垂直居中：上下各 6px，独占整条底部操作区
+    // 的视觉重心。
     btn: {
       x: x + w - HAND_SETTLE.padX - HAND_SETTLE.btnW,
       y: y + h - HAND_SETTLE.footerH + Math.round((HAND_SETTLE.footerH - HAND_SETTLE.btnH) / 2),
@@ -523,6 +543,36 @@ function handSettlementLayout(rowCount) {
 function fmtHandNet(n) {
   const v = Number(n) || 0;
   return v > 0 ? '+' + v : String(v);
+}
+
+/**
+ * 单行文本超宽时按省略号截断（替代 fillText 的 maxWidth——那会把字横向压扁，
+ * 长昵称在结算单里变成「挤成一团」）。结果按 文案/字号/字重/宽度 记忆化，结算单
+ * 每帧最多量 9 行且通常全部命中缓存；量不了（无 measureText 的宿主）原样返回。
+ */
+const fitTextCache = new Map();
+function fitText(g, str, maxWidth, size, weight) {
+  const s = String(str == null ? '' : str);
+  const w = weight || '400';
+  const key = size + '|' + w + '|' + maxWidth + '|' + s;
+  const hit = fitTextCache.get(key);
+  if (hit !== undefined) return hit;
+  let out = s;
+  try {
+    if (s && g && typeof g.measureText === 'function') {
+      const prevFont = g.font;
+      g.font = `${w} ${size}px ${theme.font.family}`;
+      if (g.measureText(s).width > maxWidth) {
+        let n = s.length;
+        while (n > 1 && g.measureText(s.slice(0, n) + '…').width > maxWidth) n--;
+        out = s.slice(0, n) + '…';
+      }
+      g.font = prevFont;
+    }
+  } catch (e) { out = s; }
+  if (fitTextCache.size > 400) fitTextCache.clear();
+  fitTextCache.set(key, out);
+  return out;
 }
 
 /**
@@ -570,12 +620,22 @@ function renderHandSettlement(g, hit, scene) {
   });
 
   // ── 公共牌带：标签 + 5 个牌位（未发的牌位画空槽，布局不跳动）──
-  W.text(g, '公共牌', L.cols.name, L.boardLabelY, { size: 9, color: C.dim });
+  // 赢家最佳五张：每位赢家的 best（摊牌才有）取并集 → 公共牌带里属于成手的那几张
+  // 套金框；赢家自己底牌里属于 best 的也在下面套金框，一眼看出「哪 5 张赢了」。
+  const rowBests = data.rows.map(r => (r.isWinner && Array.isArray(r.best) && r.best.length === 5)
+    ? new Set(r.best) : null);
   const board = data.board || [];
+  const boardHi = new Set();
+  rowBests.forEach(set => {
+    if (!set) return;
+    board.forEach(c => { if (set.has(c)) boardHi.add(c); });
+  });
+  W.text(g, '公共牌', L.cols.name, L.boardLabelY, { size: 9, color: C.dim });
   for (let i = 0; i < 5; i++) {
     const bx = L.cols.cards + i * (L.boardW + L.boardGap);
     if (board[i]) {
-      W.card(g, bx, L.boardY, L.boardW, L.boardH, board[i]);
+      W.card(g, bx, L.boardY, L.boardW, L.boardH, board[i],
+        boardHi.has(board[i]) ? { highlight: true } : undefined);
     } else {
       W.roundRect(g, bx, L.boardY, L.boardW, L.boardH, 5,
         'rgba(255,255,255,0.035)', 'rgba(217,178,103,0.16)', 1);
@@ -604,19 +664,24 @@ function renderHandSettlement(g, hit, scene) {
       W.roundRect(g, L.x + 12, ry + 4, 3, L.rowH - 8, 2, C.green, null);
     }
     const name = r.name + (r.isMe ? '（我）' : '');
-    W.text(g, name, col.name, cy, {
+    const nameW = r.isMe || r.isWinner ? '700' : '400';
+    // 昵称超宽用省略号截断（不再让 fillText maxWidth 把字横向压扁）
+    W.text(g, fitText(g, name, 76, theme.font.sm, nameW), col.name, cy, {
       size: theme.font.sm,
-      weight: r.isMe || r.isWinner ? '700' : '400',
+      weight: nameW,
       color: r.isMe ? C.gold : (r.folded && !r.isWinner ? C.muted : C.text),
       maxWidth: 76
     });
-    // 底牌：可见者画明牌；未公开（好友房弃牌 / muck）画半透明牌背
+    // 底牌：可见者画明牌；未公开（好友房弃牌 / muck）画半透明牌背。
+    // 赢家的 best 里包含的底牌（20×26 小牌上）套金框，与公共牌带高亮同一套「最佳五张」。
     const cardY = Math.round(ry + (L.rowH - L.cardH) / 2);
+    const myBest = rowBests[i];
     for (let k = 0; k < 2; k++) {
       const cx = col.cards + k * (L.cardW + L.cardGap);
       const code = r.hole && r.hole[k] ? r.hole[k] : null;
       if (code) {
-        W.card(g, cx, cardY, L.cardW, L.cardH, code);
+        W.card(g, cx, cardY, L.cardW, L.cardH, code,
+          myBest && myBest.has(code) ? { highlight: true } : undefined);
       } else {
         g.save();
         g.globalAlpha = 0.5;
@@ -1448,5 +1513,5 @@ module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
   oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout,
-  handSettlementLayout, fmtHandNet
+  handSettlementLayout, fmtHandNet, fitText
 };

@@ -51,7 +51,9 @@ const PEAK = 0.9;            // 波形归一化峰值：够响且不削波
 let ready = false;           // InnerAudio + 文件系统初始化完成
 let failed = false;          // 初始化失败（不再重试，避免每次 play 都抛错）
 let unlocked = false;        // 是否经过用户手势（仅用于诊断）
-let prewarmed = false;       // 是否已把全部音效合成/落盘
+let prewarmed = false;       // 全部音色已合成/落盘
+let warmStarted = false;     // 分帧预热已启动（避免重复排队）
+let warmTimer = null;        // 分帧预热定时器（诊断/测试用）
 let optionDone = false;      // setInnerAudioOption 是否已调用
 let dir = '';                // 音效缓存目录
 let slotI = 0;               // 槽位轮转游标
@@ -60,6 +62,19 @@ let lastError = '';
 let initError = '';
 const slots = [];            // { a: InnerAudioContext, src: string }
 const clips = {};            // name -> { path, volume }
+let settingsRef = null;      // settings 模块缓存（避免每次 play 都 require）
+
+// 分帧预热参数：首帧同步只合成最常用的 2 个，其余每 ~1 帧 3 个摊开，
+// 避免首次触控回调里一次性合成 + 写盘 23 个 wav 造成可感知卡顿。
+const WARM_SYNC = 2;
+const WARM_CHUNK = 3;
+const WARM_DELAY = 16;
+// 预热优先顺序：开局/操作最常先响的排前面（清单外的新音色自动追加在末尾）
+const WARM_ORDER = [
+  'deal', 'click', 'check', 'call', 'bet', 'open', 'raise', 'fold',
+  'flop', 'turnCard', 'riverCard', 'turn', 'allin', 'win', 'end', 'warn',
+  'timeout', 'blind', 'chat', 'clock', 'eliminate', 'champion', 'chip'
+];
 
 function log() {
   try {
@@ -136,7 +151,7 @@ function ensure() {
 
 /**
  * 用户手势起点统一调用（input.js onTouchStart / tapDesign）。
- * InnerAudio 本身不需要手势解锁，这里只做初始化 + 首次预热，避免第一次动作音效现场合成卡顿。
+ * InnerAudio 本身不需要手势解锁，这里只做初始化 + 启动分帧预热，避免第一次动作音效现场合成卡顿。
  */
 function unlock() {
   if (!ensure()) return false;
@@ -145,13 +160,53 @@ function unlock() {
   return true;
 }
 
-/** 预热全部音色：已落盘的文件直接复用，不重复合成 */
+/** 预热排程：优先音色在前（WARM_ORDER），清单里新增/遗漏的音色补在后面 */
+function warmNameList() {
+  const seen = {};
+  const out = [];
+  WARM_ORDER.forEach(n => {
+    if (VOICES[n] && !seen[n]) { seen[n] = true; out.push(n); }
+  });
+  Object.keys(VOICES).forEach(n => {
+    if (!seen[n]) { seen[n] = true; out.push(n); }
+  });
+  return out;
+}
+
+/**
+ * 预热全部音色：已落盘的文件直接复用，不重复合成。
+ * 分帧进行：先同步合成首帧最可能用到的前 WARM_SYNC 个，其余用 setTimeout 每帧
+ * WARM_CHUNK 个摊开（首触控回调不再一次性做 23 次合成 + 写盘）。
+ * 未及预热的音色在 play/clipFor 时仍会按需同步合成，不影响功能。
+ */
 function prewarm() {
-  if (prewarmed) return;
-  prewarmed = true;
+  if (warmStarted || prewarmed) return;
+  warmStarted = true;
   try {
-    for (const k in VOICES) clipFor(k);
-  } catch (e) { /* 预热失败不影响后续按需合成 */ }
+    const list = warmNameList();
+    const head = Math.min(WARM_SYNC, list.length);
+    for (let i = 0; i < head; i++) clipFor(list[i]);
+    let i = head;
+    if (i >= list.length) { prewarmed = true; return; }
+    const step = () => {
+      warmTimer = null;
+      try {
+        const end = Math.min(list.length, i + WARM_CHUNK);
+        for (; i < end; i++) clipFor(list[i]);
+        if (i < list.length) {
+          warmTimer = setTimeout(step, WARM_DELAY);
+        } else {
+          prewarmed = true;
+        }
+      } catch (e) {
+        // 预热失败不影响后续按需合成，不再重试
+        prewarmed = true;
+      }
+    };
+    warmTimer = setTimeout(step, WARM_DELAY);
+  } catch (e) {
+    prewarmed = true;
+  }
 }
 
 /* ---------- 合成：把原 WebAudio 振荡器编排离线渲染进 Float32 缓冲 ---------- */
@@ -468,13 +523,10 @@ function nextSlot(path, volume) {
 function play(name) {
   if (!name) return false;
   // 音效总开关（settings.sound）：所有音效统一从这里收口
-  try {
-    const { settings } = require('./settings');
-    if (settings.get().sound === false) return false;
-  } catch (e) { /* settings 不可用时按开启处理 */ }
+  if (!soundOn()) return false;
   if (!VOICES[name]) return false;
   if (!ensure()) return false;
-  if (!prewarmed) prewarm();
+  if (!warmStarted) prewarm();
   const clip = clipFor(name);
   if (!clip) return false;
   try {
@@ -495,9 +547,9 @@ function play(name) {
 /** 真机「试听」：发牌 → 加注 → 赢下本手 三连音，能听到就说明整条链路是通的 */
 function demo() {
   try {
-    if (isMutedBySettings()) return false;
+    if (!soundOn()) return false;
     if (!ensure()) return false;
-    if (!prewarmed) prewarm();
+    if (!warmStarted) prewarm();
     const ok = play('deal');
     try { setTimeout(() => play('raise'), 260); } catch (e) {}
     try { setTimeout(() => play('win'), 700); } catch (e) {}
@@ -505,11 +557,15 @@ function demo() {
   } catch (e) { return false; }
 }
 
-function isMutedBySettings() {
+/** 读取音效总开关（settings 模块缓存为单例引用；读取失败时按开启处理） */
+function soundOn() {
   try {
-    const { settings } = require('./settings');
-    return settings.get().sound === false;
-  } catch (e) { return false; }
+    if (!settingsRef) {
+      const mod = require('./settings');
+      settingsRef = mod && mod.settings;
+    }
+    return !settingsRef || settingsRef.get().sound !== false;
+  } catch (e) { return true; }
 }
 
 /** 音色是否存在（供调用点/测试校验，避免 play 到不存在的名字静默无声） */
@@ -554,6 +610,8 @@ function diag() {
     created: ready,
     failed,
     unlocked,
+    warming: warmStarted && !prewarmed,
+    prewarmed,
     mode: ready ? 'inner' : 'none',
     state: ready ? 'ready' : 'none',
     time: played ? -1 : 0,

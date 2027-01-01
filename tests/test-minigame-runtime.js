@@ -61,7 +61,7 @@ const { SceneManager } = require('../src/runtime/scene');
 const {
   seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
   oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout,
-  handSettlementLayout, fmtHandNet
+  handSettlementLayout, fmtHandNet, fitText
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
@@ -1592,6 +1592,19 @@ pollT._pollFriend().then(async () => {
     ok(hs24.rows.every(r => Array.isArray(r.hole) && r.hole.length === 2
       && r.hole.every(c => /^[2-9TJQKA][scdh]$/.test(c))),
       'handSettlement：摊牌局各行附两张底牌 code');
+    // 最佳五张：摊牌者带 best（5 张 code），与引擎 showdownReveal[seat].hand 同源；
+    // 5 张都由「自己底牌 + 公共牌」组成，供结算单高亮成手。
+    ok(hs24.rows.every(r => Array.isArray(r.best) && r.best.length === 5
+      && r.best.every(c => /^[2-9TJQKA][scdh]$/.test(c))),
+      'handSettlement：摊牌局各行带最佳五张 best（5 张 code）');
+    ok(hs24.rows.every(r => {
+      const rev = g24.showdownReveal[r.seat];
+      const pool = (r.hole || []).concat(hs24.board);
+      return rev && r.best.join(',') === rev.hand.join(',')
+        && r.best.every(c => pool.indexOf(c) >= 0);
+    }), 'handSettlement：best 与 showdownReveal 一致，且每张都来自自己的底牌+公共牌');
+    ok(hs24.rows.every(r => r.best.filter(c => hs24.board.indexOf(c) >= 0).length >= 3),
+      'handSettlement：最佳五张至少含 3 张公共牌（7 选 5、最多用 2 张底牌）');
 
     // 24.2 纯函数 handSettlement：真实引擎弃牌局（3 人全弃 → 座位 0 凭盲注赢 30）
     const g24f3p = newGame24({
@@ -1613,6 +1626,8 @@ pollT._pollFriend().then(async () => {
       'handSettlement：弃牌局我自己的底牌仍可见');
     ok(hs24f.rows.slice(1).every(r => r.hole === null),
       'handSettlement：默认不展示弃牌者底牌（muck 口径，好友房不泄露）');
+    ok(hs24f.rows.every(r => r.best === null),
+      'handSettlement：弃牌局无 evals，best 为 null（不画最佳五张高亮）');
     const hs24fAll = tableView24.handSettlement(g24f3p, { revealMucked: true });
     ok(hs24fAll.rows.every(r => Array.isArray(r.hole) && r.hole.length === 2),
       'handSettlement：revealMucked=true 时展示各家底牌（含弃牌者，单机 AI 桌复盘用）');
@@ -1661,7 +1676,7 @@ pollT._pollFriend().then(async () => {
     let layoutOk24 = true, layoutMsg24 = '';
     for (let n = 1; n <= 9; n++) {
       const L = handSettlementLayout(n);
-      const expH = 88 + n * 26 + 46;
+      const expH = 84 + n * 28 + 42;
       const rowCardsW = 2 * L.cardW + L.cardGap;
       const boardEnd = L.cols.cards + 5 * L.boardW + 4 * L.boardGap;
       const good = L.h === expH && L.y >= 46 && L.y + L.h <= 428
@@ -1669,7 +1684,7 @@ pollT._pollFriend().then(async () => {
         && L.cols.name < L.cols.cards && L.cols.cards < L.cols.hand && L.cols.hand < L.cols.commit
         && L.cols.commit < L.cols.won && L.cols.won < L.cols.net
         && L.boardY > L.titleY && L.boardY + L.boardH < L.colHeaderY
-        && L.colHeaderY < L.rowsY && L.rowsY === L.y + 88
+        && L.colHeaderY < L.rowsY && L.rowsY === L.y + 84
         && L.cols.cards + rowCardsW < L.cols.hand && L.cardH <= L.rowH
         && boardEnd <= L.x + L.w - 16
         && L.btn.x >= L.x && L.btn.x + L.btn.w <= L.x + L.w
@@ -1681,16 +1696,24 @@ pollT._pollFriend().then(async () => {
       + (layoutMsg24 ? '：' + layoutMsg24 : ''));
     const L24_1 = handSettlementLayout(1), L24_4 = handSettlementLayout(4);
     const L24_6 = handSettlementLayout(6), L24_9 = handSettlementLayout(9);
-    ok(L24_1.y === 157 && L24_1.h === 160 && L24_4.y === 118 && L24_4.h === 238
-      && L24_6.y === 92 && L24_6.h === 290 && L24_9.y === 53 && L24_9.h === 368,
-      'handSettlementLayout：1/4/6/9 行卡精确位置（9 行底边 421 仍在屏内）');
+    ok(L24_1.y === 160 && L24_1.h === 154 && L24_4.y === 118 && L24_4.h === 238
+      && L24_6.y === 90 && L24_6.h === 294 && L24_9.y === 48 && L24_9.h === 378,
+      'handSettlementLayout：1/4/6/9 行卡精确位置（9 行 h=378 底边 426 仍在屏内）');
+    ok(L24_9.y === 48 && L24_9.y + L24_9.h === 426,
+      'handSettlementLayout：9 行上下各留 2px 余量（不贴屏底）');
     ok(handSettlementLayout(0).h === handSettlementLayout(1).h
       && handSettlementLayout(12).h === handSettlementLayout(9).h,
       'handSettlementLayout：行数越界夹取 1~9');
-    ok(L24_4.boardY === L24_4.y + 30 && L24_4.boardY + L24_4.boardH === L24_4.y + 66
+    ok(L24_4.boardY === L24_4.y + 25 && L24_4.boardY + L24_4.boardH === L24_4.y + 61
       && L24_4.boardW === 26 && L24_4.boardH === 36
-      && L24_4.cardW === 18 && L24_4.cardH === 23,
-      'handSettlementLayout：公共牌带 26×36、每行底牌 18×23 且与标题/列表头不重叠');
+      && L24_4.cardW === 20 && L24_4.cardH === 26 && L24_4.rowH === 28,
+      'handSettlementLayout：公共牌带 26×36、每行底牌放大到 20×26（行高 28），与标题/列表头不重叠');
+    // 昵称超宽：省略号截断（不把字横向压扁）；短昵称原样返回
+    const fakeG = { font: '12px x', measureText: s => ({ width: String(s).length * 12 }) };
+    ok(fitText(fakeG, '苏晴（我）', 76, 12, '400') === '苏晴（我）'
+      && fitText(fakeG, '一二三四五六七八（我）', 76, 12, '400').indexOf('…') >= 0
+      && fitText(fakeG, '一二三四五六七八（我）', 76, 12, '400').length <= 7,
+      'fitText：短昵称原样、超宽按省略号截断（不压扁字形）');
     // 底部操作区：按钮上下留白相等（垂直居中），不再上贴分隔线
     ok(L24_9.btn.y - L24_9.footerY === L24_9.y + L24_9.h - (L24_9.btn.y + L24_9.btn.h)
       && L24_9.hintY === L24_9.btn.y + L24_9.btn.h / 2,
@@ -1716,22 +1739,40 @@ pollT._pollFriend().then(async () => {
     const origCard24 = W24.card;
     const drawn24 = [];
     W24.card = function (g2, x2, y2, w2, h2, code, o) {
-      drawn24.push({ x: x2, y: y2, w: w2, h: h2, code });
+      drawn24.push({ x: x2, y: y2, w: w2, h: h2, code, hi: !!(o && o.highlight) });
       return origCard24.apply(this, arguments);
     };
     let tx;
     try { tx = capture24(); } finally { W24.card = origCard24; }
     ok(input.hits.some(h => h.tag === 'btn:下一手'), '本地结算单：每手结束渲染「下一手」按钮');
-    const rowCards24 = drawn24.filter(c => c.w === 18 && c.h === 23);
+    const rowCards24 = drawn24.filter(c => c.w === 20 && c.h === 26);
     const boardCards24 = drawn24.filter(c => c.w === 26 && c.h === 36);
     ok(rowCards24.length === 8 && boardCards24.length === 5,
-      '本地结算单：实际绘制 4 行×2 张底牌 + 5 张公共牌（row=' + rowCards24.length + ' board=' + boardCards24.length + '）');
+      '本地结算单：实际绘制 4 行×2 张底牌（20×26）+ 5 张公共牌（row=' + rowCards24.length + ' board=' + boardCards24.length + '）');
     ok(boardCards24.every(c => c.code === P.cardToCode(g24.board[boardCards24.indexOf(c)]))
       && rowCards24.filter(c => c.code === 'back').length === 0,
       '本地结算单：公共牌与各家底牌按引擎数据绘制（无牌背）');
     ok(rowCards24.every(c => c.x >= L24_4.x && c.x + c.w <= L24_4.x + L24_4.w
       && boardCards24.every(b => b.x >= L24_4.x && b.x + b.w <= L24_4.x + L24_4.w)),
       '本地结算单：底牌与公共牌均画在结算卡水平范围内');
+    // 最佳五张高亮：赢家（rows[0]，seat 2）的 best 5 张 = 公共牌带里命中的 + 赢家底牌里命中的
+    const bestW24 = hs24.rows[0].best;
+    const hiBoard24 = boardCards24.filter(c => c.hi).map(c => c.code);
+    const hiWinHole24 = rowCards24.slice(0, 2).filter(c => c.hi).map(c => c.code);
+    ok(bestW24 && hiBoard24.concat(hiWinHole24).sort().join(',') === bestW24.slice().sort().join(','),
+      '本地结算单：赢家最佳五张在公共牌带与底牌上高亮（合起来恰为 best 5 张）');
+    ok(hiBoard24.length >= 3 && (hiBoard24.length + hiWinHole24.length) === 5
+      && rowCards24.slice(2).every(c => !c.hi),
+      '本地结算单：高亮只落在赢家成手（公共牌≥3 张+赢家底牌，其余行不套金框）');
+    // 渲染性能：牌桌底径向渐变按 ctx 缓存，后续帧不再 createRadialGradient
+    let radialCalls24 = 0;
+    const origRadial24 = ctxStub.createRadialGradient;
+    ctxStub.createRadialGradient = function () {
+      radialCalls24++;
+      return origRadial24.apply(ctxStub, arguments);
+    };
+    try { capture24(); capture24(); } finally { ctxStub.createRadialGradient = origRadial24; }
+    ok(radialCalls24 === 0, '渲染性能：牌桌底径向渐变按 ctx 缓存（后续帧不重建，实测 ' + radialCalls24 + ' 次）');
     const nextHit24 = input.hits.filter(h => h.tag === 'btn:下一手')[0];
     const btnRect24 = L24_4.btn;
     ok(!!nextHit24 && nextHit24.x === btnRect24.x && nextHit24.y === btnRect24.y
@@ -2245,14 +2286,22 @@ pollT._pollFriend().then(async () => {
       ok(Math.abs(rv.samples.length - Math.ceil((fresh.names().indexOf('raise') >= 0 ? 0.35 + 0.04 : 0) * 22050)) <= 2,
         '合成：缓冲长度 = (dur + 0.04) × 采样率');
 
-      // unlock：写全局音频选项（不跟随静音键）+ 预热 23 个 wav 文件
+      // unlock：写全局音频选项（不跟随静音键）+ 启动分帧预热（首帧只同步 2 个，其余摊到后续帧）
       ok(fresh.unlock() === true, 'unlock 初始化成功');
       ok(optionArg && optionArg.obeyMuteSwitch === false && optionArg.mixWithOther === true,
         'setInnerAudioOption：obeyMuteSwitch=false（iOS 静音键不静音）+ mixWithOther=true');
       ok(mkdirs.indexOf('/usr/sfx_poker_v1') >= 0, '在 USER_DATA_PATH 下创建音效缓存目录');
+      const wavNow = Object.keys(files).filter(k => /\.wav$/.test(k));
+      ok(wavNow.length === 2 && files['/usr/sfx_poker_v1/deal.wav'] && files['/usr/sfx_poker_v1/click.wav'],
+        'unlock 首帧只同步合成 deal/click 2 个（其余分帧摊开，首触控不卡）');
+      ok(fresh.diag().warming === true && fresh.diag().prewarmed === false,
+        'diag：分帧预热进行中（warming=true / prewarmed=false）');
+      await new Promise(r => setTimeout(r, 300));
       const wavNames = Object.keys(files).filter(k => /\.wav$/.test(k));
       ok(wavNames.length === 23 && files['/usr/sfx_poker_v1/click.wav'],
-        '预热把 23 个音效写成 wav 落盘（' + wavNames.length + ' 个）');
+        '分帧预热最终把 23 个音效写成 wav 落盘（' + wavNames.length + ' 个）');
+      ok(fresh.diag().prewarmed === true && fresh.diag().warming === false,
+        'diag：预热完成（prewarmed=true / warming=false）');
 
       // WAV 头校验：click.wav（16-bit / 22050Hz / 单声道 PCM）
       const w = files['/usr/sfx_poker_v1/click.wav'];

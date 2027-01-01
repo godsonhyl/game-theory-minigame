@@ -65,6 +65,33 @@ function markBest(cards, bestSet) {
   });
 }
 
+/** 展示串花色字形 → 机读码字母（引擎 result.evals[].hand 存的是 'A♠' 这类展示串） */
+const SUIT_GLYPH_CODE = { '♠': 's', '♣': 'c', '♦': 'd', '♥': 'h' };
+
+/**
+ * 摊牌「最佳五张」转成 code 数组（5 张，缺失/异常返回 null）。
+ * 优先 showdownReveal[seat].hand（引擎写的是 cardToCode 结果，好友镜像端也已重建）；
+ * 回退 result.evals[seat].hand（展示串，'10' 归一成 'T'、花色字形换字母）。
+ */
+function bestFive(ev, reveal) {
+  let arr = null;
+  if (reveal && Array.isArray(reveal.hand) && reveal.hand.length === 5) {
+    arr = reveal.hand;
+  } else if (ev && Array.isArray(ev.hand) && ev.hand.length === 5) {
+    arr = ev.hand.map(s => {
+      if (typeof s !== 'string') return '';
+      const t = s.replace(/^10/, 'T');
+      if (t.length !== 2) return '';
+      const suit = SUIT_GLYPH_CODE[t[1]] || t[1];
+      return /^[2-9TJQKA]$/.test(t[0].toUpperCase()) && /^[scdh]$/.test(suit)
+        ? t[0].toUpperCase() + suit : '';
+    });
+  }
+  if (!arr) return null;
+  const codes = arr.filter(c => typeof c === 'string' && /^[2-9TJQKA][scdh]$/.test(c));
+  return codes.length === 5 ? codes : null;
+}
+
 /** 把 style 字段转风格条数组（每项 {label, pct}），pct = 字段值*100 取整。 */
 function buildStyleBars(style) {
   if (!style) return [];
@@ -99,6 +126,8 @@ function buildStyleBars(style) {
  *     有 hole 就展示，方便复盘 AI 为什么弃牌。好友房必须保持 false。
  *   - 镜像端 p.hole 已由 loadSnapshot 重建为数字 id，公开者才有两张；muck 为空。
  * 公共牌取 game.board（缺失时回退 result.board），转成 code 字符串供渲染。
+ * 最佳五张：摊牌者带 best（5 张 code，来自 showdownReveal[seat].hand / evals[seat].hand），
+ * 渲染层据此在公共牌带与赢家底牌上套金框；弃牌局无 evals → best=null。
  *
  * 排序：净盈亏降序（赢家在前），同额按座位号升序。
  *
@@ -106,7 +135,7 @@ function buildStyleBars(style) {
  * @param {Object} [opts] { revealMucked:boolean } 是否展示弃牌者底牌（仅单机模式）
  * @returns {null|{rows: Array<{seat:number,name:string,committed:number,awarded:number,
  *   net:number,isMe:boolean,isWinner:boolean,folded:boolean,handName:string,
- *   hole:?string[]}>, pot:number, board:string[]}}
+ *   hole:?string[],best:?string[]}>, pot:number, board:string[]}}
  */
 function handSettlement(game, opts) {
   const result = game && game.result;
@@ -149,7 +178,8 @@ function handSettlement(game, opts) {
       isWinner: !!winSet[seat],
       folded: !!p.folded,
       handName: (ev && ev.name) || '',
-      hole
+      hole,
+      best: bestFive(ev, game.showdownReveal && game.showdownReveal[seat])
     });
   });
   rows.sort((a, b) => (b.net - a.net) || (a.seat - b.seat));
