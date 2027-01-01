@@ -179,6 +179,22 @@ async function handoverHost(roomNo) {
   return (r && r.data) || null;
 }
 
+/**
+ * 好友房换座 / 中途入座（0.8.5）。
+ * seat=-1 站起观战；seat>=0 坐到该空位；buyin 为带入筹码（SNG 服务端固定 2000，
+ * 现金房 500..50000，缺省回落行内 stack）。
+ * 服务端事务化 CAS 校验占位/机器人位/对局阶段/权威端固定座位，并写回 stack 列；
+ * 返回 { ok, seat, buyin?, pending?, reason? }；客户端不得直接写自己的 seat 列绕过校验。
+ * 对局中（playing）只接受尚未入座的观战者入座（返回 pending:true，下一手入座）。
+ */
+async function takeSeat(roomNo, seat, buyin) {
+  const params = { p_room: roomNo, p_seat: Number(seat) };
+  if (buyin !== undefined && buyin !== null && Number(buyin) > 0) params.p_buyin = Number(buyin);
+  const r = await cloud.database.rpc('poker_take_seat', params);
+  if (r && r.error) throw new Error(r.error.message || '换座失败');
+  return (r && r.data) || null;
+}
+
 /** 好友标记「准备就绪」：存下一手手数，跨手天然自清理 */
 function markReadyRow(roomNo, readyHand) {
   return upsertMe(roomNo, { ready_hand: Number(readyHand) || 0 });
@@ -378,6 +394,6 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
 
 module.exports = {
   T_SEATS, SYNC, configure,
-  join, moveSeat, heartbeat, leave, pushAction, publishState, handoverHost, markReadyRow, poll,
+  join, moveSeat, heartbeat, leave, pushAction, publishState, handoverHost, takeSeat, markReadyRow, poll,
   isOnline, activeSeats, hostRow, hostStateOf, hostStatus, pendingActions, readySeats, buildWaitLayout
 };

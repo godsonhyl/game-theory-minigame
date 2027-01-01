@@ -5,7 +5,7 @@
  *   - action = 'login' / 'whoami'：返回调用方 openid（跨账号环境共享下取 FROM_OPENID）
  *   - action = 'db'：给客户端 cloud.js 的轻量查询构造器用（select/insert/update/delete），
  *                    服务端强制 owner_id = 调用方 openid，并复刻 004 触发器（is_host 由房间 owner 决定）
- *   - action = 'rpc'：复刻原 PostgreSQL 的 11 个 poker_* rpc（房卡/战绩/建房/复盘/房间保留/权威迁移）
+ *   - action = 'rpc'：复刻原 PostgreSQL 的 12 个 poker_* rpc（房卡/战绩/建房/复盘/房间保留/权威迁移/换座）
  *
  * 集合：poker_profiles / poker_records / poker_rooms / poker_room_seats /
  *       poker_card_ledger / poker_hand_replays
@@ -142,6 +142,16 @@ async function updateProfileDoc(id, patch) {
  */
 function ledgerDocId(uid, token) {
   return 'L_' + uid + '_' + String(token).replace(/[^A-Za-z0-9_-]/g, '_');
+}
+
+/**
+ * 0.8.5 座位锁的确定性 _id：房间号 + 座位号，跨 uid 唯一。
+ * 云开发事务内不支持 .where()，两个好友同时点同一空位时无法在事务里全局
+ * 查「有没有人刚坐下」，所以用确定性文档做 CAS（与房号/幂等键同一套办法）。
+ * 借 C.ledger 集合存放（reason='take_seat'），不新增集合与权限策略。
+ */
+function seatLockId(roomNo, seat) {
+  return 'S_' + String(roomNo).replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Number(seat);
 }
 
 /**
@@ -491,6 +501,131 @@ async function rpcHandoverHost(uid, p) {
   });
 }
 
+/**
+ * 0.8.5 好友房换座（用户反馈「输入房号进入后可以点空位坐下，也能站起换到任意空位」）。
+ *
+ * 语义：p_seat = 目标房间座位号，-1 表示站起（回到观战，不删行、不算离房）。
+ * 只允许在**等待室**换座：权威行 state.kind 为 playing/ended 时拒绝（牌局进行中
+ * 换座会让引擎座位、筹码、SNG 名次与快照全部错位）。权威端（房主/迁移后的接管者）
+ * 座位固定——其本地引擎以「我=本地 0 号位」建局并通过房间座位号广播，换座会破坏
+ * 反映射与广播口径；普通真人可坐任意空位（含 0 号位，房主离场迁移后 0 号位会空出）。
+ *
+ * 并发正确性（两人同时点同一空位）：事务内不支持 .where()，故用确定性座位锁文档
+ * seatLockId(roomNo, seat) 做 CAS；事务外先按在线真人行/机器人广播位预查一遍，
+ * 兼容旧客户端直接写 seat 列留下的行。锁主已离线或不再坐该位时按过期锁自愈清理。
+ */
+async function rpcTakeSeat(uid, p) {
+  if (!uid) return { ok: false, reason: '未登录' };
+  const roomNo = p && p.p_room;
+  const want = Number(p && p.p_seat);
+  if (!roomNo) return { ok: false, reason: 'room_gone' };
+  if (!Number.isInteger(want) || want < -1) return { ok: false, reason: 'bad_seat' };
+  const room = await findOne(C.room, { room_no: roomNo, status: 'active' });
+  if (!room) return { ok: false, reason: 'room_gone' };
+  const maxPlayers = Number(room.max_players) || 6;
+  if (want >= maxPlayers) return { ok: false, reason: 'bad_seat' };
+
+  const seats = await getAll(C.seat, { room_no: roomNo });
+  const now = Date.now();
+  const fresh = r => {
+    const t = r && r.heartbeat_at && Date.parse(r.heartbeat_at);
+    return !!t && (now - t) <= 15000;   // 与 roomSync.isOnline / OFFLINE_MS 同口径
+  };
+  const hostUid = room.host_uid || room.owner_id;
+  const state = (seats.filter(r => r.owner_id === hostUid)[0] || {}).state;
+  const kind = state && state.kind;
+  // 0.8.5：对局中（playing）允许**观战者/未入座者**坐下（下一手入座，筹码带入），
+  // 但已在本手牌局里的在座玩家不能换座（引擎座位/筹码/SNG 名次会错位）；
+  // 已结算（ended）的房间不再接受入座。
+  if (kind === 'ended') return { ok: false, reason: 'room_ended' };
+  if (uid === hostUid) return { ok: false, reason: 'host_fixed' };
+  const mine = seats.filter(r => r.owner_id === uid)[0];
+  if (!mine) return { ok: false, reason: 'no_row' };
+  const oldSeat = Number(mine.seat);
+
+  // 对局中：判断我是否已在当前牌局里「实质在座」（在局玩家 / 本手已发牌）。
+  // snapshot 座位未 sittingOut 即认为已参战 → 禁止换座/站起（等回等待室再换）。
+  const snapPlayers = (kind === 'playing' && state && state.snapshot && Array.isArray(state.snapshot.players))
+    ? state.snapshot.players : null;
+  const snapOf = seat => snapPlayers && snapPlayers.filter(x => Number(x && x.seat) === Number(seat))[0];
+  const seatedInGame = !!(kind === 'playing' && oldSeat >= 0 &&
+    (snapPlayers ? (snapOf(oldSeat) && !snapOf(oldSeat).sittingOut) : true));
+  if (seatedInGame && want !== oldSeat) return { ok: false, reason: 'room_playing' };
+
+  // 带入筹码（0.8.5）：SNG 固定 2000（等额买入，赛制要求）；现金房允许 500..50000 的整数。
+  // 不传/超界回落该行已有 stack（或现金默认 1000），不因脏参数拒绝入座。
+  let buyin = 0;
+  const rawBuy = Number(p && p.p_buyin);
+  if (room.game_mode === 'sng') {
+    buyin = 2000;
+  } else if (Number.isFinite(rawBuy) && rawBuy > 0) {
+    if (!Number.isInteger(rawBuy) || rawBuy < 500 || rawBuy > 50000) return { ok: false, reason: 'bad_buyin' };
+    buyin = rawBuy;
+  } else {
+    buyin = Number(mine.stack) > 0 ? Number(mine.stack) : 1000;
+  }
+
+  const oldLockId = oldSeat >= 0 ? seatLockId(roomNo, oldSeat) : '';
+
+  if (want === -1) {
+    return runTx(async t => {
+      const cur = await txnGet(t, C.seat, mine._id);
+      if (!cur) throw bizFail({ ok: false, reason: 'no_row' });
+      await t.collection(C.seat).doc(mine._id)
+        .update({ data: { seat: -1, ready_hand: 0, heartbeat_at: nowIso() } });
+      if (oldLockId) await t.collection(C.ledger).doc(oldLockId).remove();
+      return { ok: true, seat: -1 };
+    });
+  }
+  // 机器人占位：等待室看广播 waiting.seats，对局中看快照里「非真人且未 sittingOut」的座位
+  const isBotSeat = (kind === 'waiting' && state && Array.isArray(state.seats) &&
+      state.seats.some(s => Number(s && s.seat) === want && s.kind === 'bot')) ||
+    (snapPlayers && snapPlayers.some(x => Number(x && x.seat) === want && !x.isHuman && !x.sittingOut));
+  if (isBotSeat) return { ok: false, reason: 'bot_seat' };
+  // 在线真人占位（含权威端）：预查兼容旧客户端/残留行，锁文档兜住预查后的并发窗口
+  const clash = seats.filter(r => r.owner_id !== uid && Number(r.seat) === want && fresh(r));
+  if (clash.length) return { ok: false, reason: 'taken', seat: want };
+
+  const lockId = seatLockId(roomNo, want);
+  const preLock = await txnGetNoTx(C.ledger, lockId);
+  const lockOwnerRow = preLock && seats.filter(r => r.owner_id === preLock.owner_id)[0];
+  const staleLock = !!(preLock && preLock.owner_id !== uid &&
+    (!lockOwnerRow || !fresh(lockOwnerRow) || Number(lockOwnerRow.seat) !== want));
+
+  return runTx(async t => {
+    const cur = await txnGet(t, C.seat, mine._id);
+    if (!cur) throw bizFail({ ok: false, reason: 'no_row' });
+    const lock = await txnGet(t, C.ledger, lockId);
+    if (lock && lock.owner_id !== uid) {
+      if (!staleLock) throw bizFail({ ok: false, reason: 'taken', seat: want });
+      await t.collection(C.ledger).doc(lockId).remove();   // 过期锁自愈
+    }
+    await t.collection(C.seat).doc(mine._id)
+      .update({ data: { seat: want, ready_hand: 0, stack: buyin, heartbeat_at: nowIso() } });
+    if (oldLockId && oldLockId !== lockId) await t.collection(C.ledger).doc(oldLockId).remove();
+    await t.collection(C.ledger).doc(lockId).set({
+      data: { owner_id: uid, room_no: roomNo, seat: want, reason: 'take_seat', created_at: nowIso() }
+    });
+    return { ok: true, seat: want, buyin, pending: kind === 'playing' };
+  });
+}
+
+/** 事务外读单个确定性文档（云开发事务内才禁用 .where()，普通查没问题） */
+async function txnGetNoTx(coll, id) {
+  try {
+    const r = await db.collection(coll).doc(id).get();
+    return (r && r.data) || null;
+  } catch (e) { return null; }
+}
+
+/** 房间关闭/清房时一并清座位锁，避免房号复用后旧锁挡住入座 */
+async function clearSeatLocks(roomNo) {
+  const rows = await getAll(C.ledger, { reason: 'take_seat', room_no: roomNo });
+  for (const r of rows) {
+    try { await db.collection(C.ledger).doc(r._id).remove(); } catch (e) { /* 幂等 */ }
+  }
+}
+
 async function rpcCloseRoom(uid, p) {
   if (!uid) return { ok: false, reason: '未登录' };
   const roomNo = p && p.p_room;
@@ -510,6 +645,7 @@ async function rpcCloseRoom(uid, p) {
     return { ok: true, status: 'ended', expires_at: expiresAt };
   }
   await db.collection(C.room).doc(room._id).update({ data: { status: 'closed' } });
+  await clearSeatLocks(roomNo);   // 0.8.5：房号可被复用，旧座位锁必须一并清掉
   return { ok: true, status: 'closed' };
 }
 
@@ -578,6 +714,7 @@ async function rpcPurgeRoom(uid, p) {
   for (const s of seats) await db.collection(C.seat).doc(s._id).remove();
   const replays = await getAll(C.replay, { room_no: roomNo });
   for (const r of replays) await db.collection(C.replay).doc(r._id).remove();
+  await clearSeatLocks(roomNo);   // 0.8.5：清房连带清座位锁
   await db.collection(C.room).doc(room._id).remove();
   return { ok: true };
 }
@@ -593,7 +730,8 @@ const RPC = {
   'poker_save_hand_replay': rpcSaveHandReplay,
   'poker_list_room_replays': rpcListRoomReplays,
   'poker_purge_room': rpcPurgeRoom,
-  'poker_handover_host': rpcHandoverHost
+  'poker_handover_host': rpcHandoverHost,
+  'poker_take_seat': rpcTakeSeat
 };
 
 /* ---------------- db 查询分发 ---------------- */

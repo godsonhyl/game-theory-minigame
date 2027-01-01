@@ -26,7 +26,8 @@ function livePotLayers(game) {
 function tableSubtitle(scene) {
   if (scene.phase === 'waiting') {
     if (scene.mode === 'friend') {
-      return '房间 ' + (scene.room || '') + ' · ' + (scene.sngMode ? 'SNG 淘汰赛' : '普通玩法') + ' · 等待入座';
+      return '房间 ' + (scene.room || '') + ' · ' + (scene.sngMode ? 'SNG 淘汰赛' : '普通玩法')
+        + (scene._spectating ? ' · 观战中' : ' · 等待入座');
     }
     return '等待开局';
   }

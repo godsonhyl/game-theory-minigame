@@ -104,6 +104,10 @@ class TableScene extends Scene {
     this.sawHost = false;
     // 好友端「已准备」标志与上一帧房主广播 seq（用于跳过未变快照的全量 loadSnapshot）。
     this.ready = false;
+    // 0.8.5：牌局中观战态 / 带入筹码选择弹层 / 本次入座带入额
+    this._spectating = false;
+    this.seatModal = null;
+    this._seatBuyIn = 0;
     this._lastAppliedSeq = null;
     // 好友端 diff 驱动的动作标签上一帧基线（loadSnapshot 前缓存，diff 后更新）。
     this._remotePrev = null;
@@ -298,11 +302,13 @@ class TableScene extends Scene {
     for (let i = 0; i < this.seatCount; i++) {
       const isHuman = !!humanSeats[i];
       const base = prevOf(i);
+      const initStack = base && base.stack != null ? base.stack : this.buyIn;
       players.push({
         id: isHuman ? (i === 0 ? 'me' : 'human' + i) : 'bot' + i,
         name: names[i] || (base && base.name) || (i === 0 ? this._myName() : BOT_NAMES[(i - 1) % BOT_NAMES.length]),
         seat: i,
-        stack: base && base.stack != null ? base.stack : this.buyIn,
+        stack: initStack,
+        buyIn: initStack,       // 0.8.5：带入筹码（各人可不同，结算 spent 口径）
         isHuman,
         style: i > 0 ? botProfiles.styleFor(i - 1, this.level) : { aggro: 0.4, tight: 0.4 }
       });
@@ -400,6 +406,12 @@ class TableScene extends Scene {
     // SNG 下更会误触发终局名次结算。这里以在线行作为权威，不带本地猜测。
     const humanSeats = { 0: true };
     const names = { 0: this._myName() };
+    // 0.8.5：按人带入筹码——在座真人各自行上的 stack 作为其初始筹码（未指定回落默认买入）
+    const stacks = [{ seat: 0, stack: this.buyIn, name: this._myName() }];
+    const pushStack = (seat, stack) => {
+      if (stacks.some(x => x.seat === seat)) return;
+      stacks.push({ seat, stack: Number(stack) > 0 ? Number(stack) : this.buyIn });
+    };
     try {
       const rows = await roomSync.poll(this.room);
       const now = Date.now();
@@ -408,6 +420,7 @@ class TableScene extends Scene {
         if (s > 0 && s < this.seatCount && roomSync.isOnline(row, now)) {
           humanSeats[s] = true;
           names[s] = row.name || ('好友' + s);
+          pushStack(s, row.stack);
         }
       });
     } catch (e) { /* 云端不可用时退回 waitSeats 计数 */ }
@@ -419,6 +432,7 @@ class TableScene extends Scene {
       if (s > 0 && s < this.seatCount && row.occupied !== false && !row.empty && !row.isBot) {
         humanSeats[s] = true;
         if (!names[s]) names[s] = row.name || ('好友' + s);
+        pushStack(s, row.stack);
       }
     });
     const occupied = this._occupiedCount(humanSeats, this.bots, this.seatCount);
@@ -426,7 +440,7 @@ class TableScene extends Scene {
       this.router.toast('至少 2 人才能开始');
       return;
     }
-    this.startGame({ humanSeats, names });
+    this.startGame({ humanSeats, names, stacks });
   }
 
   _startHand() {
@@ -1002,13 +1016,16 @@ class TableScene extends Scene {
     if (this.mode === 'friend' && !this.remoteMode && this.game) {
       const humanSeats = {};
       const names = {};
+      const stacks = [];
       this.game.players.forEach(p => {
         if (p.isHuman) {
           humanSeats[p.seat] = true;
           names[p.seat] = p.name;
+          // 0.8.5 各人带入筹码可能不同：重开时沿用各自 buyIn（缺省回落默认买入）
+          stacks.push({ seat: p.seat, stack: Number(p.buyIn) > 0 ? Number(p.buyIn) : this.buyIn, name: p.name });
         }
       });
-      if (Object.keys(humanSeats).length) friendSeed = { humanSeats, names };
+      if (Object.keys(humanSeats).length) friendSeed = { humanSeats, names, stacks };
     }
     // 全面复位：赛制状态、读人统计、盲注级、教学态、广播指纹均归零。
     this.sngPlacement = 0;

@@ -1741,6 +1741,123 @@ ok(['strong', 'weak', 'neutral', 'draw'].indexOf(adv.tone) !== -1, '色调字段
   ok(allBlinds, '连续轮转（含 heads-up）：每手都真的投出小盲/大盲');
 }
 
+
+/* ============================================================
+ * 0.8.5 中途入座：pendingJoin 入座裁决（跳庄 / 小盲等待 / 大盲补盲）
+ * ========================================================== */
+{
+  group('中途入座（pendingJoin）规则');
+  const mkG = seats => P.createGame({
+    players: seats.map(s => ({ id: 'p' + s, name: 'P' + s, seat: s, stack: 1000, isHuman: true, style: { aggro: .4, tight: .4 } })),
+    sb: 10, bb: 20, dealerSeat: 0, seed: 'pending-' + seats.join('')
+  });
+  const sitOutEmpty = (g, seat) => { g.seatOf(seat).sittingOut = true; };
+  const pending = (g, seat, stack) => {
+    const p = g.seatOf(seat);
+    p.sittingOut = true; p.pendingJoin = true;
+    p.stack = stack || 1000; p.buyIn = p.stack; p.hole = [];
+  };
+
+  // A. 新玩家正好落在下一手庄位 → 跳庄（按钮越过他），照常发牌，原盲位不变
+  {
+    const g = mkG([0, 1, 2, 3]);
+    sitOutEmpty(g, 1);
+    g.dealerSeat = 0;                 // 上一手庄位 0；在座 [0,2,3] 自然下一庄位 = 1（新玩家）
+    pending(g, 1, 1500);
+    const r = g.startHand();
+    ok(r.ok, 'A 跳庄：牌局照常开始');
+    strictEq(g.dealerSeat, 2, 'A 跳庄：按钮越过新入座者（庄位落到 2）');
+    strictEq(g.sbSeat, 3, 'A 跳庄：小盲仍落在原小盲位 3（未被顶掉）');
+    strictEq(g.bbSeat, 0, 'A 跳庄：大盲仍落在原大盲位 0');
+    ok(g.seatOf(1).sittingOut === false && g.seatOf(1).pendingJoin === false,
+      'A 跳庄：新入座者本手转正并拿到底牌');
+    strictEq(g.seatOf(1).hole.length, 2, 'A 跳庄：新入座者发到两张底牌');
+    strictEq(g.seatOf(1).bet, 0, 'A 跳庄：新入座者不交盲注');
+    strictEq(g.seatOf(1).stack, 1500, 'A 跳庄：带入筹码原样入池');
+
+    // 快照往返保留 pendingJoin / buyIn
+    const snap = g.snapshot({ showAll: true });
+    const p1 = snap.players.filter(p => p.seat === 1)[0];
+    ok(p1 && p1.pendingJoin === false && p1.buyIn === 1500, 'A 快照携带 pendingJoin/buyIn');
+    const g2 = mkG([0, 1, 2, 3]);
+    g2.loadSnapshot(snap, 0);
+    const lp = g2.players.filter(p => p.seat === 1)[0];
+    ok(lp && lp.buyIn === 1500, 'A 镜像端 loadSnapshot 恢复 buyIn');
+  }
+
+  // B. 新玩家落在小盲位 → 会顶掉下家（上手的 BB）连坐两次大盲 → 本手不入座，下一手跳庄入座
+  {
+    const g = mkG([0, 1, 2, 3]);
+    sitOutEmpty(g, 2);
+    g.dealerSeat = 0;                 // 在座 [0,1,3]：下一手 D=1 SB=3 BB=0
+    pending(g, 2, 2000);
+    const r1 = g.startHand();
+    ok(r1.ok, 'B 小盲位冲突：本手照常开局');
+    strictEq(g.dealerSeat, 1, 'B 小盲位冲突：本手庄位/盲位不含新玩家（D=1）');
+    strictEq(g.sbSeat, 3, 'B 小盲位冲突：小盲仍是原 3 号位（不造成下家重复烧盲）');
+    strictEq(g.bbSeat, 0, 'B 小盲位冲突：大盲仍是原 0 号位');
+    ok(g.seatOf(2).sittingOut === true && g.seatOf(2).pendingJoin === true && g.seatOf(2).folded === true,
+      'B 小盲位冲突：新玩家本手不入座、保留 pendingJoin 等下一手');
+    strictEq(g.seatOf(2).hole.length, 0, 'B 小盲位冲突：本手不发牌');
+    // 下一手：上一手庄位 1 → 自然下一庄位 = 2（pending）→ 跳庄 → D=3 SB=0 BB=1
+    const r2 = g.startHand();
+    ok(r2.ok, 'B 下一手开局');
+    strictEq(g.dealerSeat, 3, 'B 下一手：新玩家到庄位被跳过（D=3）');
+    strictEq(g.bbSeat, 1, 'B 下一手：大盲 1');
+    ok(g.seatOf(2).sittingOut === false && g.seatOf(2).pendingJoin === false,
+      'B 下一手：新玩家转正入座（无盲注）');
+    strictEq(g.seatOf(2).hole.length, 2, 'B 下一手：发到两张底牌');
+  }
+
+  // C. 新玩家落在大盲位 → 标准补大盲入座（自己交 BB，不造成在位者重复交盲）
+  {
+    const g = mkG([0, 1, 2, 3]);
+    sitOutEmpty(g, 3);
+    g.dealerSeat = 0;                 // 在座 [0,1,2]：下一手 D=1 SB=2 BB=0；新玩家坐 3 = 大盲
+    pending(g, 3, 1000);
+    const r = g.startHand();
+    ok(r.ok, 'C 大盲补盲：开局成功');
+    strictEq(g.dealerSeat, 1, 'C 大盲补盲：庄位 1');
+    strictEq(g.sbSeat, 2, 'C 大盲补盲：小盲 2');
+    strictEq(g.bbSeat, 3, 'C 大盲补盲：新玩家坐大盲位');
+    strictEq(g.seatOf(3).bet, 20, 'C 大盲补盲：新玩家真的投出大盲 20');
+    strictEq(g.seatOf(3).stack, 980, 'C 大盲补盲：筹码扣除大盲');
+    ok(g.seatOf(3).pendingJoin === false && g.seatOf(3).sittingOut === false,
+      'C 大盲补盲：本手即转正入座');
+  }
+
+  // D. 三人桌（2 在座 + 新人）：新人落小盲先等一手，下一手补大盲入座（不会永久等待）
+  {
+    const g = mkG([0, 1, 2]);
+    sitOutEmpty(g, 2);
+    g.dealerSeat = 0;                 // 在座 [0,1] heads-up：下一手 D=1(SB) BB=0；新人 2 = 小盲
+    pending(g, 2, 1000);
+    const r1 = g.startHand();
+    ok(r1.ok, 'D 三人桌：第一手照常开局（heads-up）');
+    ok(g.seatOf(2).sittingOut === true && g.seatOf(2).pendingJoin === true,
+      'D 三人桌：第一手新人落小盲位 → 暂不入座');
+    const r2 = g.startHand();
+    ok(r2.ok, 'D 三人桌：第二手开局');
+    ok(g.seatOf(2).sittingOut === false && g.seatOf(2).pendingJoin === false,
+      'D 三人桌：第二手新人转正（补大盲入座，不再无限等待）');
+    strictEq(g.bbSeat, 2, 'D 三人桌：第二手新人坐大盲');
+  }
+
+  // E. 只剩 1 名在座 + 新人落小盲位：允许入座，避免永远「不足 2 人」
+  {
+    const g = mkG([0, 1, 2, 3]);
+    [1, 2, 3].forEach(s => sitOutEmpty(g, s));
+    // 在座只有 0；让两人同批 pending，验证不会卡在不足 2 人
+    pending(g, 1, 1000);
+    pending(g, 2, 1000);
+    g.dealerSeat = 0;
+    const r = g.startHand();
+    ok(r.ok, 'E 仅 1 人在座 + 新人：仍能凑够两人开局（不死锁）');
+    const joined = [1, 2].filter(s => !g.seatOf(s).sittingOut);
+    ok(joined.length >= 1, 'E 至少一名新人入座（实际 ' + JSON.stringify(joined) + '）');
+  }
+}
+
 console.log('\n' + '='.repeat(52));
 if (fails.length === 0) {
   console.log('全部通过：' + pass + ' 项断言 ✓');

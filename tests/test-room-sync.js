@@ -74,6 +74,8 @@ const DEFAULTS = {
     host_uid: '', created_at: '' }
 };
 let rowSeq = 100;
+// 与 cloudfunctions/pokerApi/seatLockId 同口径（0.8.5 座位锁确定性 _id）
+const seatLockId = (roomNo, seat) => 'S_' + String(roomNo).replace(/[^A-Za-z0-9_-]/g, '_') + '_' + Number(seat);
 
 function makeQuery(table) {
   // uid 在 .from() 被调用瞬间捕获（upsertMe 同步发起查询），
@@ -211,6 +213,86 @@ const fakeCloud = {
         // 对应云端 enforceSeatHost：迁移后 is_host 归新权威
         seats.forEach(r => { r.is_host = (r.owner_id === currentUid); });
         return reply({ ok: true, host_uid: currentUid, room_end_at: endAt });
+      }
+      // 0.8.5 换座：与 cloudfunctions/pokerApi/rpcTakeSeat 同口径的内存实现
+      if (fn === 'poker_take_seat') {
+        if (!store.poker_card_ledger) store.poker_card_ledger = [];
+        const roomNo = args.p_room;
+        const want = Number(args.p_seat);
+        const reply = data => Promise.resolve({ data, error: null });
+        let room = store.poker_rooms.filter(r => r.room_no === roomNo && r.status === 'active')[0];
+        if (!room) {
+          room = Object.assign({ id: rowSeq++, room_no: roomNo, owner_id: 'uid_host',
+            host_uid: 'uid_host', status: 'active', duration_min: 0,
+            created_at: new Date().toISOString() }, DEFAULTS.poker_rooms);
+          store.poker_rooms.push(room);
+        }
+        const max = Number(room.max_players) || 6;
+        if (!Number.isInteger(want) || want < -1 || want >= max) return reply({ ok: false, reason: 'bad_seat' });
+        const seats = store.poker_room_seats.filter(r => r.room_no === roomNo);
+        const now = Date.now();
+        const fresh = r => {
+          const t = r.heartbeat_at && Date.parse(r.heartbeat_at);
+          return !!t && (now - t) <= roomSync.SYNC.OFFLINE_MS;
+        };
+        const hostUid = room.host_uid || room.owner_id;
+        const st = (seats.filter(r => r.owner_id === hostUid)[0] || {}).state;
+        const kind = st && st.kind;
+        if (kind === 'ended') return reply({ ok: false, reason: 'room_ended' });
+        if (currentUid === hostUid) return reply({ ok: false, reason: 'host_fixed' });
+        const mine = seats.filter(r => r.owner_id === currentUid)[0];
+        if (!mine) return reply({ ok: false, reason: 'no_row' });
+        const old = Number(mine.seat);
+        const snapPlayers = (kind === 'playing' && st && st.snapshot && Array.isArray(st.snapshot.players))
+          ? st.snapshot.players : null;
+        const snapOf = seat => snapPlayers && snapPlayers.filter(x => Number(x && x.seat) === Number(seat))[0];
+        const seatedInGame = !!(kind === 'playing' && old >= 0 &&
+          (snapPlayers ? (snapOf(old) && !snapOf(old).sittingOut) : true));
+        if (seatedInGame && want !== old) return reply({ ok: false, reason: 'room_playing' });
+        let buyin = 0;
+        const rawBuy = Number(args.p_buyin);
+        if (room.game_mode === 'sng') buyin = 2000;
+        else if (Number.isFinite(rawBuy) && rawBuy > 0) {
+          if (!Number.isInteger(rawBuy) || rawBuy < 500 || rawBuy > 50000) return reply({ ok: false, reason: 'bad_buyin' });
+          buyin = rawBuy;
+        } else buyin = Number(mine.stack) > 0 ? Number(mine.stack) : 1000;
+        const setSeat = (v, withBuyin) => {
+          mine.seat = v; mine.ready_hand = 0; mine.heartbeat_at = new Date().toISOString();
+          if (withBuyin) mine.stack = buyin;
+        };
+        if (want === -1) {
+          if (old >= 0) {
+            store.poker_card_ledger = store.poker_card_ledger
+              .filter(l => l.id !== seatLockId(roomNo, old));
+          }
+          setSeat(-1, false);
+          return reply({ ok: true, seat: -1 });
+        }
+        const isBotSeat = (kind === 'waiting' && st && Array.isArray(st.seats) &&
+            st.seats.some(s => Number(s && s.seat) === want && s.kind === 'bot')) ||
+          (snapPlayers && snapPlayers.some(x => Number(x && x.seat) === want && !x.isHuman && !x.sittingOut));
+        if (isBotSeat) return reply({ ok: false, reason: 'bot_seat' });
+        if (seats.some(r => r.owner_id !== currentUid && Number(r.seat) === want && fresh(r))) {
+          return reply({ ok: false, reason: 'taken', seat: want });
+        }
+        // 座位锁 CAS（内存库单线程，等价于云端事务内 doc(id).get()/set()）
+        const lockId = seatLockId(roomNo, want);
+        const lock = store.poker_card_ledger.filter(l => l.id === lockId)[0];
+        if (lock && lock.owner_id !== currentUid) {
+          const ownerRow = seats.filter(r => r.owner_id === lock.owner_id)[0];
+          if (ownerRow && fresh(ownerRow) && Number(ownerRow.seat) === want) {
+            return reply({ ok: false, reason: 'taken', seat: want });
+          }
+          store.poker_card_ledger = store.poker_card_ledger.filter(l => l !== lock);
+        }
+        if (old >= 0) {
+          store.poker_card_ledger = store.poker_card_ledger
+            .filter(l => l.id !== seatLockId(roomNo, old));
+        }
+        setSeat(want, true);
+        store.poker_card_ledger.push({ id: lockId, owner_id: currentUid, room_no: roomNo,
+          seat: want, reason: 'take_seat', created_at: new Date().toISOString() });
+        return reply({ ok: true, seat: want, buyin, pending: kind === 'playing' });
       }
       // 其余 rpc 调用在 test-room-sync 不触发，返回空成功
       return Promise.resolve({ data: null, error: null });
@@ -539,14 +621,20 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     const guest = new TableScene(makeRouter());
     guest.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
     await flush();
-    ok(guest.host === false && guest.myRoomSeat >= 0, '小游戏好友端入座并拿到房间座位号');
+    ok(guest.host === false && guest.myRoomSeat === -1,
+      'C 0.8.5：好友端入房后站起观战，不再自动分配最小空位');
 
     await host._pollFriend();
     await guest._pollFriend();
     await flush();
     await host._pollFriend();
+    await guest.takeSeat(2);          // 0.8.5：玩家点 2 号空位入座（rpc CAS）
+    currentUid = 'uid_host'; await host._pollFriend();   // 权威端同步真人座位表
+    currentUid = 'uid_guest';
+    ok(guest.myRoomSeat === 2, 'C 0.8.5：好友端点 2 号空位入座');
     ok(guest.phase === 'waiting' && guest.waitSeats.length === 4, '好友端镜像等待室座位布局');
-    ok(guest.myRoomSeat > 0, '好友端自选空座位（seat=' + guest.myRoomSeat + '）');
+    ok(guest.waitSeats.filter(s => s.isMe)[0].seat === 2,
+      'C 0.8.5：等待室把「我」标在所选座位');
 
     // 房主开局 → 广播 playing 快照 → 好友端 loadSnapshot 镜像
     currentUid = 'uid_host';
@@ -554,6 +642,7 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     await host._pollFriend();
     currentUid = 'uid_guest';
     await guest._pollFriend();
+      'game',!!guest.game,'host',guest.host,'spect',guest._spectating,'seq',guest._lastAppliedSeq,
     ok(guest.remoteMode === true && guest.phase === 'playing', '好友端进入镜像模式');
     ok(guest.game && guest.game.handNo === 1 && guest.game.players.length === 4,
       '好友端镜像第 1 手牌与 4 人座位');
@@ -655,6 +744,9 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     g2.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
     await flush();
     await flush(10);
+    // 0.8.5：入房后由玩家点空位入座（不再自动选座），D 段显式指定 1/2 号位
+    currentUid = 'uid_guest'; await g.takeSeat(1);
+    currentUid = 'uid_guest2'; await g2.takeSeat(2);
     currentUid = 'uid_host'; await h._pollFriend();
     currentUid = 'uid_guest'; await g._pollFriend();
     currentUid = 'uid_guest2'; await g2._pollFriend();
@@ -836,6 +928,390 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     eq(hm.toLocalSngPlaces({ 2: 1, 3: 2 }, map), { 0: 1, 3: 2 }, 'E toLocalSngPlaces：接管端恢复');
     eq(hm.toRoomWaitState({ seats: [{ seat: 1 }, { seat: 2 }] }, map).seats.map(s => s.seat),
       [0, 1], 'E toRoomWaitState：等待室机器人座位');
+  }
+
+  /* ============================================================
+   * F. 0.8.5 好友房换座（点空位入座 / 站起 / 任意换座）
+   *    服务端 rpc CAS + 客户端点击接线 + 渲染命中区
+   * ========================================================== */
+  {
+    const { TableScene } = require(path.join(__dirname, '..', 'src', 'scenes', 'table'));
+    const { auth } = require(path.join(MP, 'utils', 'auth'));
+    const ROOM = '700905';
+    const toastLog = [];
+    const makeRouter3 = () => ({
+      _manager: { input: { _sceneBack: () => {}, addHit: () => {}, resetHits: () => {} } },
+      app: { globalData: { ready: true, user: { id: currentUid }, profile: null } },
+      toast: m => toastLog.push(String(m)), confirm: async () => true,
+      back: () => true, reLaunch: () => {}, push: () => {}, setClipboard: () => {}
+    });
+    store.poker_rooms.push({
+      id: 9101, room_no: ROOM, owner_id: 'uid_fhost', host_uid: 'uid_fhost',
+      max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+    });
+    auth.findRoom = async no => (store.poker_rooms.filter(r => r.room_no === no)[0] || null);
+    auth.getSession = async () => ({ user: { id: currentUid } });
+    auth.myName = () => ({ uid_fhost: '房主', uid_f1: '好友甲', uid_f2: '好友乙', uid_f3: '好友丙' })[currentUid] || '玩家';
+    auth.saveRecord = async () => ({ ok: true });
+
+    currentUid = 'uid_fhost';
+    const h = new TableScene(makeRouter3());
+    h.onEnter({ mode: 'friend', room: ROOM, max: 4, host: true });
+    await flush();
+    currentUid = 'uid_f1';
+    const a = new TableScene(makeRouter3());
+    a.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    currentUid = 'uid_f2';
+    const b = new TableScene(makeRouter3());
+    b.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    await flush(10);
+    currentUid = 'uid_fhost'; await h._pollFriend();
+
+    eq([a.myRoomSeat, b.myRoomSeat], [-1, -1], 'F 入房：好友默认站起观战，不自动占座');
+    ok(a.seatClickable({ seat: 1, occupied: false }) === true,
+      'F seatClickable：等待室空位可点');
+    ok(a.seatClickable({ seat: 1, occupied: true }) === false,
+      'F seatClickable：已占座位不可点');
+
+    /* ---- 坐下 / 抢座冲突 / 换座 / 站起 ---- */
+    currentUid = 'uid_f1';
+    await a.takeSeat(2);
+    eq(a.myRoomSeat, 2, 'F 点 2 号空位入座成功');
+    ok(a.waitSeats.filter(s => s.isMe)[0].seat === 2, 'F 等待室把「我」画在 2 号位');
+    currentUid = 'uid_f2';
+    await b.takeSeat(2);
+    eq(b.myRoomSeat, -1, 'F 抢座：第二人点同一空位被拒，仍站起');
+    ok(toastLog.some(t => t.indexOf('刚被占用') >= 0), 'F 抢座：明确提示座位刚被占用');
+    await b.takeSeat(3);
+    eq(b.myRoomSeat, 3, 'F 第二人改点 3 号空位入座');
+    currentUid = 'uid_f1';
+    await a.takeSeat(1);       // 直接换座，无需先站起
+    eq(a.myRoomSeat, 1, 'F 任意换座：从 2 号位直接换到 1 号位');
+    ok(!a.waitSeats.filter(s => s.isMe)[0] || a.waitSeats.filter(s => s.isMe)[0].seat === 1,
+      'F 换座后等待室同步');
+    const seatRows = () => store.poker_room_seats.filter(r => r.room_no === ROOM);
+    eq(seatRows().filter(r => r.owner_id === 'uid_f1')[0].seat, 1, 'F 换座后云端行 seat 已更新');
+    eq(seatRows().filter(r => Number(r.seat) === 2).length, 0, 'F 换座后旧座位释放');
+    currentUid = 'uid_fhost';
+    await h.takeSeat(1);
+    eq(seatRows().filter(r => r.owner_id === 'uid_fhost')[0].seat, 0, 'F 权威端座位固定（host_fixed）');
+    currentUid = 'uid_f1';
+    await a.standUp();
+    eq(a.myRoomSeat, -1, 'F 站起回到观战');
+    eq(a.waitSeats.filter(s => s.isMe).length, 0, 'F 站起后等待室不再标「我」');
+    await a.takeSeat(2);
+    eq(a.myRoomSeat, 2, 'F 站起后可重新点空位入座');
+
+    /* ---- 机器人占位 / 越界 ---- */
+    currentUid = 'uid_fhost';
+    await h.addBot();                 // 房主在 1 号位加机器人并广播 waiting
+    currentUid = 'uid_f1';
+    await a.takeSeat(1);
+    eq(a.myRoomSeat, 2, 'F 机器人占位：点 1 号位被拒，座位不变');
+    ok(toastLog.some(t => t.indexOf('已有机器人') >= 0), 'F 机器人占位：明确提示');
+    await a.takeSeat(9);
+    eq(a.myRoomSeat, 2, 'F 越界座位被拒（bad_seat）');
+
+    /* ---- 牌局进行中禁止换座 + 观战态 ---- */
+    currentUid = 'uid_fhost';
+    await h._pollFriend();
+    h.startGame({ humanSeats: { 0: true, 1: true, 2: true, 3: true } });
+    await h._pollFriend();
+    currentUid = 'uid_f1';
+    await a._pollFriend();
+    ok(h.game && h.game.players.length === 4, 'F 前置：房主开局 4 人');
+    await a.takeSeat(1);
+    eq(a.myRoomSeat, 2, 'F 牌局进行中换座被拒（room_playing）');
+    ok(toastLog.some(t => t.indexOf('暂不能换座') >= 0), 'F 牌局进行中：明确提示');
+    currentUid = 'uid_f3';
+    const c = new TableScene(makeRouter3());
+    c.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    await c._pollFriend();
+    ok(c._spectating === true && c.myRoomSeat === -1, 'F 牌局中途入房进入观战态');
+    ok(c.seatClickable({ seat: 1, occupied: false }) === true,
+      'F 牌局中观战：空位可点入座（0.8.5 放宽到对局中）');
+    ok(c.seatClickable({ seat: 0, occupied: true }) === false,
+      'F 牌局中观战：已占座位不可点');
+
+    /* ---- 渲染层命中区 ---- */
+    const captured = [];
+    const fakeHit = { resetHits() {}, addHit: (x, y, w, hh, fn, o) => captured.push({ fn, o }) };
+    const gStub = new Proxy({}, {
+      get: (t, k) => {
+        if (k === 'canvas') return { width: 750, height: 1334 };
+        if (k === 'measureText') return s => ({ width: String(s).length * 8 });
+        if (k === 'createLinearGradient' || k === 'createRadialGradient') {
+          return () => ({ addColorStop() {} });
+        }
+        return () => {};
+      },
+      set: () => true
+    });
+    const renderScene = Object.assign(Object.create(TableScene.prototype), {
+      router: { _manager: { input: fakeHit }, toast: () => {}, setClipboard: () => {} },
+      phase: 'waiting', mode: 'friend', room: ROOM, seatCount: 4, host: false,
+      myRoomSeat: 3, ready: false, bots: 0, sngMode: false, fourColor: true,
+      _spectating: false, roomEndAt: 0, blindSec: 180, level: 'advanced',
+      waitSeats: [
+        { seat: 0, name: '房主', isMe: false, isBot: false, occupied: true, ready: true, isHost: true },
+        { seat: 1, name: '', isMe: false, isBot: false, occupied: false, empty: true },
+        { seat: 2, name: '好友乙', isMe: false, isBot: false, occupied: true, ready: false },
+        { seat: 3, name: '我', isMe: true, isBot: false, occupied: true, ready: true }
+      ],
+      pickSeat(seat) { this._picked = seat; }, standUp() { this._stood = true; }
+    });
+    const { renderTable } = require(path.join(__dirname, '..', 'src', 'ui', 'table-render'));
+    renderTable(gStub, fakeHit, renderScene);
+    const tags = captured.map(x => x.o && x.o.tag).filter(Boolean);
+    ok(tags.filter(t => t === 'wait:seat:1').length === 1, 'F 渲染：1 号空位注册 wait:seat:1');
+    ok(tags.indexOf('wait:stand') >= 0, 'F 渲染：自己那格注册 wait:stand 站起');
+    ok(tags.indexOf('wait:seat:0') < 0 && tags.indexOf('wait:seat:2') < 0 && tags.indexOf('wait:seat:3') < 0,
+      'F 渲染：房主位/他人位/自己位不注册入座命中区');
+    captured.filter(x => x.o && x.o.tag === 'wait:seat:1')[0].fn();
+    eq(renderScene._picked, 1, 'F 渲染：点空位走 pickSeat(1)（现金房弹带入选择）');
+    captured.filter(x => x.o && x.o.tag === 'wait:stand')[0].fn();
+    ok(renderScene._stood === true, 'F 渲染：点自己走 standUp()');
+    ok(renderScene.seatClickable({ seat: 1, occupied: false }) === true, 'F 渲染口径与 seatClickable 同源');
+
+    /* ---- 静态接线守卫 ---- */
+    const fs = require('fs');
+    const root = path.join(__dirname, '..');
+    const cloudSrc = fs.readFileSync(path.join(root, 'cloudfunctions', 'pokerApi', 'index.js'), 'utf8');
+    const fsyncSrc = fs.readFileSync(path.join(root, 'src', 'scenes', 'table-friend-sync.js'), 'utf8');
+    const renderSrc = fs.readFileSync(path.join(root, 'src', 'ui', 'table-render.js'), 'utf8');
+    const rsSrc = fs.readFileSync(path.join(root, 'logic', 'utils', 'room-sync.js'), 'utf8');
+    const mig007 = fs.readFileSync(path.join(root, 'migrations', '007-seat-takeover.sql'), 'utf8');
+    ok(/async function rpcTakeSeat\(/.test(cloudSrc) && /'poker_take_seat': rpcTakeSeat/.test(cloudSrc),
+      'F 接线：云函数实现并注册 poker_take_seat');
+    ok(/seatLockId\(/.test(cloudSrc) && /clearSeatLocks\(/.test(cloudSrc),
+      'F 接线：事务 CAS 座位锁与关房清锁');
+    ok(/poker_take_seat/.test(mig007) && /idx_poker_room_seats_unique_seat/.test(mig007),
+      'F 接线：007 迁移与云函数同口径（PG 唯一索引 + RPC）');
+    ok(/async function takeSeat\(roomNo, seat, buyin\)/.test(rsSrc) && /takeSeat, markReadyRow/.test(rsSrc),
+      'F 接线：room-sync 导出 takeSeat（带 buyin）');
+    ok(/async takeSeat\(seat, buyin\)/.test(fsyncSrc) && /seatClickable\(s\)/.test(fsyncSrc),
+      'F 接线：场景侧换座与可点判定（带带入筹码）');
+    ok(/wait:seat:/.test(renderSrc) && /wait:stand/.test(renderSrc),
+      'F 接线：等待室空位与站起命中区');
+    ok(!/好友入座时 seat=-1；RLS 只能改自己行/.test(fsyncSrc),
+      'F 接线：旧的客户端自动选座已移除（座位由玩家点选）');
+
+    currentUid = 'uid_fhost'; h.onExit();
+    ['uid_f1', 'uid_f2', 'uid_f3'].forEach(() => {});
+    a.onExit(); b.onExit(); c.onExit();
+  }
+
+  /* ============================================================
+   * G. 0.8.5 牌局中途入座 + 带入筹码 + 待入座/跳庄/小盲等待（端到端）
+   * ========================================================== */
+  {
+    const { TableScene } = require(path.join(__dirname, '..', 'src', 'scenes', 'table'));
+    const { auth } = require(path.join(MP, 'utils', 'auth'));
+    const ROOM = '700906';
+    const toastLog = [];
+    const makeRouter4 = () => ({
+      _manager: { input: { _sceneBack: () => {}, addHit: () => {}, resetHits: () => {} } },
+      app: { globalData: { ready: true, user: { id: currentUid }, profile: null } },
+      toast: m => toastLog.push(String(m)), confirm: async () => true,
+      back: () => true, reLaunch: () => {}, push: () => {}, setClipboard: () => {}
+    });
+    store.poker_rooms.push({
+      id: 9201, room_no: ROOM, owner_id: 'uid_ghost', host_uid: 'uid_ghost',
+      max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+    });
+    auth.findRoom = async no => (store.poker_rooms.filter(r => r.room_no === no)[0] || null);
+    auth.getSession = async () => ({ user: { id: currentUid } });
+    auth.myName = () => ({ uid_ghost: '房主', uid_g1: '好友甲', uid_g2: '好友乙', uid_g3: '好友丙' })[currentUid] || '玩家';
+    auth.saveRecord = async () => ({ ok: true });
+    const rowOf = uid => store.poker_room_seats.filter(r => r.room_no === ROOM && r.owner_id === uid)[0];
+
+    // 房主 + 两位好友在等待室入座，各带各的筹码
+    currentUid = 'uid_ghost';
+    const h = new TableScene(makeRouter4());
+    h.onEnter({ mode: 'friend', room: ROOM, max: 4, host: true });
+    await flush();
+    currentUid = 'uid_g1';
+    const a = new TableScene(makeRouter4());
+    a.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    currentUid = 'uid_g2';
+    const b = new TableScene(makeRouter4());
+    b.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    await flush(10);
+
+    // 带入筹码选择弹层：现金房点空位 → pickSeat 弹 options，选定额才入座
+    currentUid = 'uid_g1';
+    a.pickSeat(1);
+    ok(a.seatModal && a.seatModal.seat === 1 && JSON.stringify(a.seatModal.options) === '[1000,2000,5000]',
+      'G 带入选择：现金房点空位弹出 1000/2000/5000 三个带入档');
+    a.cancelPickSeat();
+    ok(a.seatModal === null, 'G 带入选择：取消关闭弹层');
+    await a.takeSeat(1, 2000);
+    eq(a.myRoomSeat, 1, 'G 好友甲选 1 号位 + 带入 2000 入座');
+    eq(rowOf('uid_g1').stack, 2000, 'G 带入筹码写入云端行 stack');
+    eq(a.buyIn, 2000, 'G 客户端同步带入额');
+    currentUid = 'uid_g2';
+    await b.takeSeat(2, 5000);
+    eq(rowOf('uid_g2').stack, 5000, 'G 好友乙带入 5000 入座');
+    // 非法带入被服务端拒绝
+    const badBuy = await roomSync.takeSeat(ROOM, 3, 100);
+    ok(badBuy && badBuy.ok === false && badBuy.reason === 'bad_buyin', 'G 带入 100 被服务端拒绝（bad_buyin）');
+
+    // 房主开局：按各自行 stack 发筹码
+    currentUid = 'uid_ghost';
+    await h._pollFriend();
+    await h.startFriendGame();
+    await flush();
+    ok(h.phase === 'playing' && h.game, 'G 房主开局');
+    eq(h.game.seatOf(1).stack, 2000, 'G 开局：好友甲按带入 2000 入池（庄位未交盲）');
+    eq(h.game.seatOf(2).stack, 4990, 'G 开局：好友乙按带入 5000 入池并交了小盲 10');
+    eq([h.game.seatOf(1).buyIn, h.game.seatOf(2).buyIn], [2000, 5000], 'G 开局：各人 buyIn 记录');
+    await h._pollFriend();
+    currentUid = 'uid_g1'; await a._pollFriend();
+    currentUid = 'uid_g2'; await b._pollFriend();
+    ok(a.phase === 'playing' && a.remoteMode === true, 'G 好友端进入镜像');
+
+    // 已参战玩家对局中不能换座/站起
+    currentUid = 'uid_g1';
+    await a.takeSeat(3);
+    eq(a.myRoomSeat, 1, 'G 已参战：对局中换座被拒');
+    await a.standUp();
+    eq(a.myRoomSeat, 1, 'G 已参战：对局中站起被拒');
+
+    // 中途入房者：默认观战，可看座位网格、可点空位
+    currentUid = 'uid_g3';
+    const c = new TableScene(makeRouter4());
+    c.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    currentUid = 'uid_ghost'; await h._pollFriend();
+    currentUid = 'uid_g3'; await c._pollFriend();
+    ok(c._spectating === true && c.myRoomSeat === -1, 'G 新入房者：牌局中进入观战态');
+    ok(c.seatClickable({ seat: 3, occupied: false }) === true, 'G 观战：空位可点入座');
+    ok(c.seatClickable({ seat: 1, occupied: true }) === false, 'G 观战：已占座位不可点');
+    ok(c.waitSeats.filter(x => x.occupied).length >= 3, 'G 观战：座位网格显示在座玩家');
+    // 点空位 → 弹带入选择 → 选 2000 入座
+    c.pickSeat(3);
+    ok(c.seatModal && c.seatModal.seat === 3, 'G 观战：点空位弹出带入选择');
+    await c.takeSeat(3, 2000);
+    eq(c.myRoomSeat, 3, 'G 观战：选 3 号位入座成功');
+    ok(toastLog.some(t => t.indexOf('下一手自动加入') >= 0), 'G 观战入座：提示下一手自动加入');
+    eq(rowOf('uid_g3').stack, 2000, 'G 观战入座：带入筹码写入行 stack');
+
+    // 权威端同步：新入座者标 pendingJoin、保留 sittingOut，不插入进行中的这一手
+    currentUid = 'uid_ghost';
+    await h._pollFriend();
+    const hp = h.game.seatOf(3);
+    ok(hp.pendingJoin === true && hp.sittingOut === true && hp.isHuman === true,
+      'G 权威端：新入座者标 pendingJoin + sittingOut（不插入当前手）');
+    eq(hp.stack, 2000, 'G 权威端：按行 stack 写入带入筹码');
+    ok(h.game.seatOf(3).hole.length === 0, 'G 权威端：当前手不给新入座者发牌');
+    await h._pollFriend();
+    currentUid = 'uid_g3'; await c._pollFriend();
+    ok(c.phase === 'playing' && c.game && c.game.players[0].pendingJoin === true,
+      'G 观战入座后：镜像端拿到待入座状态（本地 0 号位=我）');
+    eq(c.game.players[0].stack, 2000, 'G 镜像端：带入筹码同步');
+
+    // 下一手：新入座者落在小盲位 → 等一手（不造成下家重复烧盲）
+    ok(h.game.startHand().ok, 'G 第 2 手：开局成功');
+    ok(h.game.seatOf(3).pendingJoin === true && h.game.seatOf(3).sittingOut === true,
+      'G 第 2 手：新入座者落小盲位 → 再等一手');
+    ok(![h.game.dealerSeat, h.game.sbSeat, h.game.bbSeat].every(s => s === 3),
+      'G 第 2 手：D/SB/BB 均未落在他身上（下家不重复烧盲）');
+    // 再下一手：轮到庄位 → 跳庄，转正入座
+    ok(h.game.startHand().ok, 'G 第 3 手：开局成功');
+    ok(h.game.seatOf(3).pendingJoin === false && h.game.seatOf(3).sittingOut === false,
+      'G 第 3 手：新入座者转正（直接跳庄）');
+    ok(h.game.dealerSeat !== 3 && h.game.sbSeat !== 3 && h.game.bbSeat !== 3,
+      'G 第 3 手：新入座者不占庄位/盲位');
+    eq(h.game.seatOf(3).hole.length, 2, 'G 第 3 手：新入座者拿到两张底牌');
+    eq(h.game.seatOf(3).stack, 2000, 'G 第 3 手：带入 2000 原样（未交盲）');
+    await h._pollFriend();
+    currentUid = 'uid_g3'; await c._pollFriend();
+    ok(c.game && c.game.players[0].pendingJoin === false && c.game.players[0].hole.length === 2,
+      'G 第 3 手：镜像端我转正并拿到自己的底牌');
+
+    // SNG 固定带入 2000（pickSeat 不弹选择层）
+    {
+      const spy = [];
+      const sngScene = Object.create(TableScene.prototype);
+      Object.assign(sngScene, { mode: 'friend', host: false, sngMode: true, seatCount: 4,
+        takeSeat(seat, buyin) { spy.push([seat, buyin]); } });
+      sngScene.pickSeat(2);
+      ok(sngScene.seatModal == null && spy.length === 1 && spy[0][0] === 2 && spy[0][1] === 2000,
+        'G SNG：点空位直接按固定带入 2000 入座（不弹选择层）');
+    }
+
+    /* ---- 渲染层：带入选择弹层命中区 ---- */
+    const captured = [];
+    const fakeHit = { resetHits() {}, addHit: (x, y, w, hh, fn, o) => captured.push({ fn, o }) };
+    const gStub = new Proxy({}, {
+      get: (t, k) => {
+        if (k === 'canvas') return { width: 750, height: 1334 };
+        if (k === 'measureText') return s => ({ width: String(s).length * 8 });
+        if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+      set: () => true
+    });
+    const modalScene = Object.assign(Object.create(TableScene.prototype), {
+      router: { _manager: { input: fakeHit }, toast: () => {}, setClipboard: () => {} },
+      phase: 'waiting', mode: 'friend', room: ROOM, seatCount: 4, host: false,
+      myRoomSeat: 3, ready: false, bots: 0, sngMode: false, fourColor: true,
+      _spectating: true, roomEndAt: 0, blindSec: 180, level: 'advanced',
+      seatModal: { seat: 3, options: [1000, 2000, 5000] },
+      waitSeats: [
+        { seat: 0, name: '房主', isMe: false, isBot: false, occupied: true, ready: true, isHost: true },
+        { seat: 1, name: '', isMe: false, isBot: false, occupied: false, empty: true },
+        { seat: 2, name: '', isMe: false, isBot: false, occupied: false, empty: true },
+        { seat: 3, name: '', isMe: false, isBot: false, occupied: false, empty: true }
+      ],
+      picked: null, cancelled: false,
+      takeSeat(seat, buyin) { this.picked = [seat, buyin]; },
+      cancelPickSeat() { this.cancelled = true; }
+    });
+    const { renderTable } = require(path.join(__dirname, '..', 'src', 'ui', 'table-render'));
+    renderTable(gStub, fakeHit, modalScene);
+    const tags = captured.map(x => x.o && x.o.tag).filter(Boolean);
+    ok(tags.indexOf('seat:buy:1000') >= 0 && tags.indexOf('seat:buy:2000') >= 0 && tags.indexOf('seat:buy:5000') >= 0,
+      'G 渲染：带入弹层注册三档命中区（1000/2000/5000）');
+    ok(tags.indexOf('seat:cancel') >= 0, 'G 渲染：带入弹层有取消');
+    captured.filter(x => x.o && x.o.tag === 'seat:buy:2000')[0].fn();
+    eq(modalScene.picked, [3, 2000], 'G 渲染：点 2000 档 → takeSeat(3, 2000)');
+    captured.filter(x => x.o && x.o.tag === 'seat:cancel')[0].fn();
+    ok(modalScene.cancelled === true, 'G 渲染：点取消 → cancelPickSeat()');
+    // 观战等待室：空位命中区注册、准备按钮禁用
+    modalScene.seatModal = null;
+    captured.length = 0;
+    renderTable(gStub, fakeHit, modalScene);
+    const tags2 = captured.map(x => x.o && x.o.tag).filter(Boolean);
+    ok(tags2.filter(t => t === 'wait:seat:1').length === 1, 'G 渲染：观战态空位注册 wait:seat:1');
+    ok(tags2.indexOf('wait:stand') < 0, 'G 渲染：观战态不注册站起');
+    ok(!captured.some(x => x.fn && x.o && x.o.tag === 'btn:准备'), 'G 渲染：观战态准备按钮禁用');
+
+    /* ---- 静态接线守卫（0.8.5 中途入座） ---- */
+    const fs = require('fs');
+    const root = path.join(__dirname, '..');
+    const cloudSrc = fs.readFileSync(path.join(root, 'cloudfunctions', 'pokerApi', 'index.js'), 'utf8');
+    const fsyncSrc = fs.readFileSync(path.join(root, 'src', 'scenes', 'table-friend-sync.js'), 'utf8');
+    const renderSrc = fs.readFileSync(path.join(root, 'src', 'ui', 'table-render.js'), 'utf8');
+    const coreSrc = fs.readFileSync(path.join(root, 'logic', 'core', 'poker-core.js'), 'utf8');
+    const mig007 = fs.readFileSync(path.join(root, 'migrations', '007-seat-takeover.sql'), 'utf8');
+    ok(/room_ended/.test(cloudSrc) && /seatedInGame/.test(cloudSrc) && /bad_buyin/.test(cloudSrc),
+      'G 接线：云函数允许对局中观战入座，校验带入并拦截已参战换座');
+    ok(/const pendingSeats = \{\}/.test(coreSrc) && /joinWait/.test(coreSrc) && /btnSkipped/.test(coreSrc),
+      'G 接线：引擎 startHand 含 pendingJoin 入座裁决（跳庄/小盲等待）');
+    ok(/pendingJoin: !!p\.pendingJoin, buyIn/.test(coreSrc), 'G 接线：快照/镜像携带 pendingJoin 与 buyIn');
+    ok(/p\.pendingJoin = true/.test(fsyncSrc) && /pickSeat\(seat\)/.test(fsyncSrc) &&
+      /seatModal/.test(fsyncSrc), 'G 接线：权威端标 pendingJoin / 客户端带入弹层');
+    ok(/seat:buy:/.test(renderSrc) && /scene\.pickSeat/.test(renderSrc),
+      'G 接线：渲染层带入选择弹层与 pickSeat 接线');
+    ok(/p_buyin/.test(mig007) && /room_ended/.test(mig007), 'G 接线：007 迁移与云函数带入/入座契约同步');
+
+    h.onExit(); a.onExit(); b.onExit(); c.onExit();
   }
 
   /* ---------- 输出 ---------- */

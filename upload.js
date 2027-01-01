@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.8.4',
-  desc: '好友房房主离桌不再结束整桌：权威端迁移给在线真人好友，牌局续到整桌倒计时；纯 AI 桌仍即时收尾',
+  version: '0.8.5',
+  desc: '好友房支持点空位入座/换座与牌局中途观战入座：可选带入筹码，庄位跳庄、落小盲位顺延一手防下家重复烧盲',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

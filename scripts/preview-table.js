@@ -563,6 +563,36 @@ function main() {
   const s16 = makeScene(g16, { logExpanded: true });
   render('16-log-expanded', s16.scene, outDir);
 
+  // 17) 牌局进行中观战（0.8.5）：新入房者停在等待室网格，看实况占位，点空位带入入座
+  const g17 = newGame(6, { seed: 67 });
+  const wait17 = [
+    { seat: 0, name: '房主', isMe: false, isBot: false, occupied: true, ready: true, isHost: true },
+    { seat: 1, name: '好友甲', isMe: false, isBot: false, occupied: true, ready: true },
+    { seat: 2, name: '好友乙', isMe: false, isBot: false, occupied: true, ready: false },
+    { seat: 3, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true },
+    { seat: 4, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true },
+    { seat: 5, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true }
+  ];
+  const s17 = makeScene(g17, {
+    mode: 'friend', room: '541203', phase: 'waiting', host: false, myRoomSeat: -1,
+    ready: false, sngMode: false, _spectating: true, roomEndAt: 0, blindSec: 180,
+    waitSeats: wait17, seatModal: null,
+    seatClickable(s) { return !s.occupied; },
+    pickSeat() {}, standUp() {}, takeSeat() {}, cancelPickSeat() {}
+  });
+  render('17-friend-spectating', s17.scene, outDir);
+
+  // 18) 带入筹码选择弹层（现金房点空位后弹出三档 1000/2000/5000）
+  const s18 = makeScene(g17, {
+    mode: 'friend', room: '541203', phase: 'waiting', host: false, myRoomSeat: -1,
+    ready: false, sngMode: false, _spectating: true, roomEndAt: 0, blindSec: 180,
+    waitSeats: wait17,
+    seatModal: { seat: 3, options: [1000, 2000, 5000] },
+    seatClickable(s) { return !s.occupied; },
+    pickSeat() {}, standUp() {}, takeSeat() {}, cancelPickSeat() {}
+  });
+  render('18-seat-buyin-modal', s18.scene, outDir);
+
   console.log('\n输出目录：' + outDir);
 }
 

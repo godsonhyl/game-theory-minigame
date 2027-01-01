@@ -1088,6 +1088,9 @@
       hole: [], folded: false, allIn: false,
       bet: 0, committed: 0,
       actedBet: null, canRaise: true, sittingOut: false,
+      // 0.8.5 中途入座：pendingJoin=已坐下、等下一手入座（好友房权威端置位，
+      // startHand 按盲位规则转正）；buyIn=本桌带入筹码（结算 spent 口径）
+      pendingJoin: false, buyIn: p.buyIn || p.stack || 0,
       // 统计
       hands: 0, net: 0
     }));
@@ -1149,7 +1152,7 @@
         // 就能 0 成本白抢池（评审 2026-10-15 MEDIUM）。不走 sittingOut：那是
         // 「站起观战」的跨手语义（由坐下动作清除），这里借用 folded 更安全——
         // 演示态补筹（table.js 每手把 <20 拉回 1000）后下一手自然复位重新入局。
-        if (p.stack <= 0) p.folded = true;
+        if (p.stack <= 0) { p.folded = true; p.pendingJoin = false; }
       });
       game.board = [];
       game.totalPot = 0;
@@ -1171,31 +1174,88 @@
       // 轮转会让 D/SB/BB 落到淘汰位：盲注 postBlind min(盲注,0)=0 → 本手无盲注、
       // 且只剩 2 个活人时 seats.length 仍 >2 → heads-up 分支永不触发。
       // 上面已把 stack≤0 标成 folded，activePlayers() 即「本手活着的玩家」。
-      const seats = game.activePlayers().map(p => p.seat).sort((a, b) => a - b);
-      if (seats.length < 2) {
+      //
+      // 0.8.5 中途入座：好友房牌局进行中坐下的新玩家由权威端置 pendingJoin 并保持
+      // sittingOut，入座时点与盲位规则统一在这里裁决（三条，与好友房口径一致）：
+      //   ① 正好轮到庄位 → 跳庄（按钮越过他），照常发牌，原有盲位不变；
+      //   ② 落在小盲位 → 会顶掉上手的 BB（下家）连坐两次大盲（重复烧盲）→ 本手不入座，等下一手；
+      //   ③ 落在大盲位 → 标准补大盲入座；其余位置 → 本手直接入座，原有庄位/盲位不变。
+      // 冲突若剔除后凑不够两人（只剩 1 位原在座者），允许其入座，否则该桌会永远停在
+      // 「不足 2 人」。
+      const baseSeats = game.activePlayers().map(p => p.seat).sort((a, b) => a - b);
+      const pendingSeats = {};
+      game.players.forEach(p => {
+        if (p.pendingJoin && p.stack > 0 && p.sittingOut) pendingSeats[p.seat] = true;
+      });
+      let seats = baseSeats.slice();
+      Object.keys(pendingSeats).forEach(k => seats.push(Number(k)));
+      seats.sort((a, b) => a - b);
+
+      // 下一行动位（与旧按钮轮转同口径）：from 在座取其后一位；不在座取第一个大于
+      // from 的，否则回头取最小——保证庄位被淘汰后按钮仍顺时针顺延、不凭空倒退。
+      const nextSeatAfter = (list, from) => {
+        const i = list.indexOf(from);
+        if (i === -1) {
+          const s = list.find(x => x > from);
+          return s === undefined ? list[0] : s;
+        }
+        return list[(i + 1) % list.length];
+      };
+
+      const joinWait = {};     // 本手仍不入座的 pending 座位（盲位冲突）
+      const btnSkipped = [];   // 被跳庄的 pending 座位
+      let btnSeat = -1, order = [], sbSeat = -1, bbSeat = -1;
+      for (let guard = 0; guard <= seats.length + 2; guard++) {
+        if (seats.length < 2) break;
+        // ① 庄位顺延，跳过待入座者（跳庄）
+        let b = nextSeatAfter(seats, game.dealerSeat);
+        for (let hop = 0; pendingSeats[b] && hop < seats.length; hop++) {
+          if (btnSkipped.indexOf(b) < 0) btnSkipped.push(b);
+          b = nextSeatAfter(seats, b);
+        }
+        const ord = [];
+        const bi = seats.indexOf(b);
+        for (let i = 0; i < seats.length; i++) ord.push(seats[(bi + i) % seats.length]);
+        // 小盲/大盲：三人及以上 = 按钮左一/左二；两人局（heads-up）庄家即小盲，另一人大盲
+        const sb = seats.length === 2 ? b : ord[1 % ord.length];
+        const bb = seats.length === 2 ? ord[1 % ord.length] : ord[2 % ord.length];
+        // ② 盲位冲突：待入座者落在**小盲位** → 他顶掉小盲会让上手的 BB（他的下家）
+        // 连坐两次大盲（重复烧盲），本手先不入座、等下一手。落在大盲位则是标准
+        // 「补大盲入座」：他自己交 BB，不造成任何在位者重复交盲，直接入座。
+        const conflict = pendingSeats[sb] ? [sb] : [];
+        if (!conflict.length || seats.length - conflict.length < 2) {
+          btnSeat = b; order = ord; sbSeat = sb; bbSeat = bb;
+          break;
+        }
+        conflict.forEach(s => { joinWait[s] = true; });
+        seats = seats.filter(x => conflict.indexOf(x) < 0);
+      }
+
+      if (seats.length < 2 || btnSeat < 0) {
         game.over = true;
         game.logMsg('不足 2 名玩家，牌局结束', 'warn');
         return { ok: false, error: 'not enough players' };
       }
-
-      // 按钮轮转：从上一手庄位顺时针顺延一位。
-      // 若上一手庄位已被淘汰（不在活人名单），**顺延到庄位之后的第一个活人**
-      // （按座位号环绕），而不是跳回最小座位号——后者会让按钮凭空倒退。
-      const dIdx = seats.indexOf(game.dealerSeat);
-      let btnSeat;
-      if (dIdx === -1) {
-        btnSeat = seats.find(s => s > game.dealerSeat);
-        if (btnSeat === undefined) btnSeat = seats[0];   // 环绕回最小活人座位
-      } else {
-        btnSeat = seats[(dIdx + 1) % seats.length];
-      }
+      // 入座结算：本手入座的 pending 转正（清 sittingOut/pendingJoin）；盲位冲突的继续等下一手
+      btnSkipped.forEach(s => {
+        const sp = game.seatOf(s);
+        game.logMsg(`座位${s} ${sp && sp.name ? sp.name : ''} 新入座，跳过庄位`, 'dim');
+      });
+      seats.forEach(s => {
+        const p = game.seatOf(s);
+        if (p && p.pendingJoin) {
+          p.sittingOut = false;
+          p.pendingJoin = false;
+          game.logMsg(`座位${s} ${p.name || ''} 入座`, 'dim');
+        }
+      });
+      Object.keys(joinWait).forEach(k => {
+        const s = Number(k);
+        const p = game.seatOf(s);
+        if (p) p.folded = true;   // 本手不参与（sittingOut 保留 → 下一手继续评估）
+        game.logMsg(`座位${s} ${p && p.name ? p.name : ''} 等待下一手入座（盲位顺延）`, 'dim');
+      });
       game.dealerSeat = btnSeat;
-
-      const order = [];
-      for (let i = 0; i < seats.length; i++) order.push(seats[(seats.indexOf(btnSeat) + i) % seats.length]);
-      // 小盲/大盲：三人及以上 = 按钮左一/左二；两人局（heads-up）庄家即小盲，另一人大盲
-      const sbSeat = seats.length === 2 ? btnSeat : order[1 % order.length];
-      const bbSeat = seats.length === 2 ? order[1 % order.length] : order[2 % order.length];
       game.sbSeat = sbSeat;
       game.bbSeat = bbSeat;
 
@@ -1669,6 +1729,7 @@
           hole, folded: !!p.folded, allIn: !!p.allIn,
           bet: p.bet || 0, committed: p.committed || 0,
           actedBet: null, canRaise: true, sittingOut: !!p.sittingOut,
+          pendingJoin: !!p.pendingJoin, buyIn: p.buyIn || p.stack || 0,
           hands: 0, net: 0
         };
       });
@@ -1810,6 +1871,7 @@
           seat: p.seat, id: p.id, name: p.name, isHuman: p.isHuman,
           stack: p.stack, bet: p.bet, committed: p.committed,
           folded: p.folded, allIn: p.allIn, sittingOut: !!p.sittingOut,
+          pendingJoin: !!p.pendingJoin, buyIn: p.buyIn || p.stack || 0,
           // muck 礼仪（reveal 为准，见上方 holeOf）：弃牌者任何情况不下发；
           // 结算态只有写进 showdownReveal 的座位才亮（fold 赢家默认牌背，
           // 自愿亮牌后广播）。镜像端渲染牌背只需要 holeCount。
