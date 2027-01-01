@@ -838,6 +838,45 @@ console.log('\n【8b】庄位/小盲/大盲 + 快照镜像（跨设备好友房�
   eq(P.cardToCode(P.codeToCard('Th')), 'Th', 'codeToCard 与 cardToCode 互逆');
 }
 
+// 弃牌后快照按 muck 礼仪不再下发我的 hole，镜像端同一手内保留本机已知的自己的底牌
+// （否则好友端弃牌后连自己的牌都消失，结算单「我」这一行只能画牌背）。
+{
+  const src = P.createGame({
+    players: [mkPlayer(0, 1000, true), mkPlayer(2, 1000), mkPlayer(5, 1000, true)],
+    sb: 10, bb: 20, dealerSeat: 0, seed: 'selfhole'
+  });
+  src.startHand();
+  const snapBefore = src.snapshot();
+  const mirror = P.createGame({ players: [], sb: 10, bb: 20, dealerSeat: 0, seed: 'm2' });
+  ok(mirror.loadSnapshot(snapBefore, 5) === true, '场景：镜像载入弃牌前快照');
+  const myBefore = mirror.seatOf(0).hole.slice();
+  eq(myBefore.length, 2, '场景：镜像初始载入我的底牌 2 张');
+  let guard = 0;
+  while (!src.result && src.actionSeat !== 5 && guard++ < 20) {
+    const s2 = src.actionSeat;
+    const lg = src.legalActions(s2);
+    src.act(s2, lg.canCheck ? 'check' : 'call');
+  }
+  eq(src.actionSeat, 5, '场景：推进到座位 5（我）行动');
+  ok(src.act(5, 'fold').ok, '场景：我在本手弃牌');
+  const snapAfter = src.snapshot();
+  const meInSnap = snapAfter.players.find(x => x.seat === 5);
+  ok(meInSnap.hole === null, '快照：弃牌后我的底牌按 muck 口径不下发（数据面不变）');
+  mirror.loadSnapshot(snapAfter, 5);
+  ok(mirror.seatOf(0).hole.length === 2 && mirror.seatOf(0).hole[0] === myBefore[0]
+    && mirror.seatOf(0).hole[1] === myBefore[1],
+    '镜像端同一手内保留我自己的底牌（弃牌后本机仍可见）');
+  // 换手（handNo 变化）后不得沿用上一手的底牌
+  const nextSnap = Object.assign({}, snapAfter, {
+    handNo: snapAfter.handNo + 1,
+    result: null,
+    reveal: null,
+    players: snapAfter.players.map(x => Object.assign({}, x, { hole: null }))
+  });
+  mirror.loadSnapshot(nextSnap, 5);
+  eq(mirror.seatOf(0).hole.length, 0, '镜像端换手后不沿用上一手自己的底牌');
+}
+
 console.log('\n【8c】涨盲快照透传（批④）：snapshot 含 sb/bb，loadSnapshot 恢复');
 {
   // 涨盲后 snapshot 必须带上当前 sb/bb，否则续局/镜像退回默认 10/20

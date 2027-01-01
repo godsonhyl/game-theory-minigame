@@ -52,19 +52,20 @@
 20. **好友端镜像日志回填**：`loadSnapshot` 把 `snap.log` 按座位重映射（房座位号→本地座位号）复制成全新对象回填进 `game.log`，并清空 `game.events`（镜像端无事件流）。好友端 `_markNewRemoteLog` 用本机时钟给新增条目打 `t` 驱动动作标签/脉冲高亮；好友端动作标签与长按读数卡在 `remoteMode` 下关闭（`showOpponentCard` 直接返回 null）。
 21. **好友端权威字段由房主广播**：`turnDeadline`（远端行动截止时间戳→好友端 `remoteDeadline` 倒计时 `tickLeft`）、`roomEndAt`（限时到点，房主 waiting/playing 均广播，好友端同步）、`summaryBySeat`（结算时按座位下发，好友端 `_summaryForGuest` 取自己那份，不再显示房主摘要）。`roomEndAt` 由 `_computeRoomEndAt(room.duration_min, room.created_at)` 统一口径（以 created_at 为基，两端一致）。
 22. **云函数写 rpc 事务化**：`cloudfunctions/pokerApi/index.js` 的 5 个写 rpc（consume/claimDaily/claimHands/recordHand/createRoom）走 `db.runTransaction`；事务内不支持 `.where()`，幂等流水改用确定性 `_id`（`ledgerDocId(uid, token)`）+ 事务外旧流水预查；建房房间文档 `_id='room_'+房号`；`getAll` 用 `.skip()` 分页（单页 1000，上限 20000 行）；`rpcPurgeRoom` 连带删 `poker_room_seats` 座位行；`p_dur` 夹取 0..600 分钟。改云函数后手动跑 `node --check cloudfunctions/pokerApi/index.js`（`check-js-syntax` 不覆盖 cloudfunctions/）。
-23. **单手结算单（每手结束弹层）**：`phase === 'playing' && game.result` 时 `renderHandSettlement` 在日志层后绘制结算单（与 `phase === 'result'` 的局级结算 `renderSettlement` 互斥），数据由 `logic/utils/table-view.js` 的纯函数 `handSettlement(game)` 推导：`net = awards 合计 − committed`，零和；不参位座位（`sittingOut`/淘汰/中途站起无投入）过滤，中途站起但已投入的仍计入保守恒；改参局判定要同步本地与镜像两端（镜像端弃牌者 hole 为 null，不能依赖底牌可见性）。`HAND_END_DELAY_MS = 5000` 后自动 `nextHand()`，`nextHandAt`（截止时间戳，供倒计时）必须在 `onEnter` / `_startHand` / `nextHand` / `_onMatchEnd` / `restart` / `_abortToWaiting` 全部清零；本地权威端显示倒计时 +「下一手」按钮，`remoteMode` 只显示「等待房主开下一手…」（不显示按钮与倒计时）。旧的「手结束横幅 + 下一手按钮」已删，不要恢复。
-24. **音效走 `logic/utils/sfx.js` 的「PCM→WAV 落盘 + InnerAudioContext」链路**：运行时离线合成 23 个音色（16-bit / 22050Hz 单声道 WAV）写到 `wx.env.USER_DATA_PATH/sfx_poker_v1/`，首次触控 `unlock()` 预热，6 个 InnerAudioContext 槽位轮转播放；`setInnerAudioOption({ obeyMuteSwitch: false, mixWithOther: true })` 保证 iOS 静音键不静音。**不要改回 `wx.createWebAudioContext`**——部分真机 state=running 仍无声、iOS 静音键整路静音（0.5.8/0.5.9 踩过）。新增音色只需在 `VOICES` 加一条 `{ dur, vol, make(o) }`（用 `o.osc(start, freq, dur, type, amp, glideTo)`），包体零音频资源。音效开关仍由 `play()` 统一读 `settings.sound`。
+23. **单手结算单（每手结束弹层）**：`phase === 'playing' && game.result` 时 `renderHandSettlement` 在日志层后绘制结算单（与 `phase === 'result'` 的局级结算 `renderSettlement` 互斥），数据由 `logic/utils/table-view.js` 的纯函数 `handSettlement(game, { revealMucked })` 推导：`net = awards 合计 − committed`，零和；不参位座位（`sittingOut`/淘汰/中途站起无投入）过滤，中途站起但已投入的仍计入保守恒；改参局判定要同步本地与镜像两端。结算单同时摆出公共牌（5 个牌位，未发画空槽）与每行两张小底牌：默认只亮我 + 摊牌已亮牌者（muck 口径，好友房不泄露），`revealMucked` 仅单机 `ai`/`sng` 传 true 展示弃牌者底牌；`loadSnapshot` 同一手内保留本机已知的自己的底牌（快照按 muck 对弃牌者含本人不下发，直接重建会让好友端弃牌后自己的牌消失）。`HAND_END_DELAY_MS = 8000` 后自动 `nextHand()`，`nextHandAt`（截止时间戳，供倒计时）必须在 `onEnter` / `_startHand` / `nextHand` / `_onMatchEnd` / `restart` / `_abortToWaiting` 全部清零；本地权威端显示倒计时 +「下一手」按钮，`remoteMode` 只显示「等待房主开下一手…」（不显示按钮与倒计时）。旧的「手结束横幅 + 下一手按钮」已删，不要恢复。
+24. **节奏常量**：AI 思考延迟在 `table.js._scheduleAI()`（普通 1050~1800ms、诈唬 550~950ms、价值 1350~2150ms；旧 620~1140ms 太快，AI 连动像瞬发），结算停留 `HAND_END_DELAY_MS = 8000`；调慢后别把门槛再压回 1s 内，`test-minigame-runtime` 24.10 守区间。
+25. **音效走 `logic/utils/sfx.js` 的「PCM→WAV 落盘 + InnerAudioContext」链路**：运行时离线合成 23 个音色（16-bit / 22050Hz 单声道 WAV）写到 `wx.env.USER_DATA_PATH/sfx_poker_v1/`，首次触控 `unlock()` 预热，6 个 InnerAudioContext 槽位轮转播放；`setInnerAudioOption({ obeyMuteSwitch: false, mixWithOther: true })` 保证 iOS 静音键不静音。**不要改回 `wx.createWebAudioContext`**——部分真机 state=running 仍无声、iOS 静音键整路静音（0.5.8/0.5.9 踩过）。新增音色只需在 `VOICES` 加一条 `{ dur, vol, make(o) }`（用 `o.osc(start, freq, dur, type, amp, glideTo)`），包体零音频资源。音效开关仍由 `play()` 统一读 `settings.sound`。
 
 ## 常用命令
 
 ```bash
 npm test                 # 14 个套件全跑（引擎/小游戏运行时/房卡/卡面UI/云规范/好友房同步/对手统计/高光/SDK/存储/语法/架构/打包/迁移）
-npm run test:engine      # 403 项引擎断言
+npm run test:engine      # 410 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.6.0.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.6.1.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

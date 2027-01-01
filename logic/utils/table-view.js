@@ -12,6 +12,8 @@
  *    把回归面压到最小；单一实现来源在本模块。
  */
 
+const P = require('../core/poker-core.js');
+
 /**
  * _mirrorDiffActs 的纯推断核心（可单测）。返回 [{seat, text, cls}]。
  * 对比上一帧基线 prev 与当前 players，推断弃牌/全下/跟注/加注/下注/过牌文案。
@@ -89,15 +91,27 @@ function buildStyleBars(style) {
  *   - 已淘汰未发牌的座位（stack<=0 且 folded 且无投入无赢得）不计；
  *   - 中途站起者本手已投入筹码（committed>0）仍计入，否则账面不守恒；
  *   - 弃牌但零投入的在座玩家（stack>0）仍计入（盈亏 0），保证「各个玩家」齐全。
+ * 底牌展示口径（与牌桌同源的 muck 礼仪）：
+ *   - 我一定可见（seat === 0）；
+ *   - 摊牌时写进 game.showdownReveal 的座位可见；
+ *   - 其余弃牌/muck 座位 hole=null，渲染层画半透明牌背（不泄露信息）；
+ *   - opts.revealMucked=true 时（单机 AI / SNG 桌，无真人对手隐私）所有在座者
+ *     有 hole 就展示，方便复盘 AI 为什么弃牌。好友房必须保持 false。
+ *   - 镜像端 p.hole 已由 loadSnapshot 重建为数字 id，公开者才有两张；muck 为空。
+ * 公共牌取 game.board（缺失时回退 result.board），转成 code 字符串供渲染。
+ *
  * 排序：净盈亏降序（赢家在前），同额按座位号升序。
  *
- * @param {Object} game 含 result（winners/awards/evals）与 players（seat/name/committed/folded/sittingOut/stack）
+ * @param {Object} game 含 result（winners/awards/evals）与 players（seat/name/committed/folded/sittingOut/stack/hole）
+ * @param {Object} [opts] { revealMucked:boolean } 是否展示弃牌者底牌（仅单机模式）
  * @returns {null|{rows: Array<{seat:number,name:string,committed:number,awarded:number,
- *   net:number,isMe:boolean,isWinner:boolean,folded:boolean,handName:string}>, pot:number}}
+ *   net:number,isMe:boolean,isWinner:boolean,folded:boolean,handName:string,
+ *   hole:?string[]}>, pot:number, board:string[]}}
  */
-function handSettlement(game) {
+function handSettlement(game, opts) {
   const result = game && game.result;
   if (!result || !Array.isArray(game.players)) return null;
+  const revealMucked = !!(opts && opts.revealMucked);
   const awardBySeat = {};
   (result.awards || []).forEach(a => {
     const s = Number(a && a.seat);
@@ -108,6 +122,7 @@ function handSettlement(game) {
   (result.winners || []).forEach(s => { winSet[Number(s)] = true; });
   const evals = result.evals || {};
   const rows = [];
+  const toCode = c => (typeof c === 'string' ? c : P.cardToCode(c));
   game.players.forEach(p => {
     const seat = Number(p && p.seat);
     if (!isFinite(seat)) return;
@@ -116,6 +131,14 @@ function handSettlement(game) {
     if (p.sittingOut && committed <= 0 && awarded <= 0) return;
     if (p.folded && committed <= 0 && awarded <= 0 && (Number(p.stack) || 0) <= 0) return;
     const ev = evals[seat];
+    // 底牌可见性：我 / 已亮牌 / 单机允许看弃牌
+    const exposed = seat === 0 || revealMucked
+      || !!(game.showdownReveal && game.showdownReveal[seat]);
+    let hole = null;
+    if (exposed && Array.isArray(p.hole) && p.hole.length === 2) {
+      const codes = p.hole.slice(0, 2).map(toCode);
+      if (codes.every(c => typeof c === 'string' && c.length === 2)) hole = codes;
+    }
     rows.push({
       seat,
       name: p.name || ('座位' + seat),
@@ -125,11 +148,17 @@ function handSettlement(game) {
       isMe: seat === 0,
       isWinner: !!winSet[seat],
       folded: !!p.folded,
-      handName: (ev && ev.name) || ''
+      handName: (ev && ev.name) || '',
+      hole
     });
   });
   rows.sort((a, b) => (b.net - a.net) || (a.seat - b.seat));
-  return { rows, pot: rows.reduce((s, r) => s + r.awarded, 0) };
+  const rawBoard = (Array.isArray(game.board) && game.board.length)
+    ? game.board : ((result && Array.isArray(result.board)) ? result.board : []);
+  const board = rawBoard
+    .map(toCode)
+    .filter(c => typeof c === 'string' && c.length === 2);
+  return { rows, pot: rows.reduce((s, r) => s + r.awarded, 0), board };
 }
 
 module.exports = {

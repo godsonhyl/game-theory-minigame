@@ -1587,6 +1587,11 @@ pollT._pollFriend().then(async () => {
       'handSettlement：按净盈亏降序、同额按座位号升序');
     ok(hs24.rows.filter(r => !r.isWinner).every(r => r.handName === '一对' || r.handName === '两对'),
       'handSettlement：摊牌失败者同样带牌型名');
+    ok(hs24.board.length === 5 && hs24.board.every(c => typeof c === 'string' && /^[2-9TJQKA][scdh]$/.test(c)),
+      'handSettlement：附公共牌 5 张 code（供结算单摆出公共牌）');
+    ok(hs24.rows.every(r => Array.isArray(r.hole) && r.hole.length === 2
+      && r.hole.every(c => /^[2-9TJQKA][scdh]$/.test(c))),
+      'handSettlement：摊牌局各行附两张底牌 code');
 
     // 24.2 纯函数 handSettlement：真实引擎弃牌局（3 人全弃 → 座位 0 凭盲注赢 30）
     const g24f3p = newGame24({
@@ -1603,6 +1608,14 @@ pollT._pollFriend().then(async () => {
       'handSettlement：零投入弃牌者仍列出（盈亏 0）');
     ok(hs24f.rows[2].seat === 2 && hs24f.rows[2].net === -10 && hs24f.rows[2].folded,
       'handSettlement：投 SB 弃牌者净 -10');
+    ok(hs24f.board.length === 0, 'handSettlement：翻前结束公共牌为空数组');
+    ok(Array.isArray(hs24f.rows[0].hole) && hs24f.rows[0].hole.length === 2,
+      'handSettlement：弃牌局我自己的底牌仍可见');
+    ok(hs24f.rows.slice(1).every(r => r.hole === null),
+      'handSettlement：默认不展示弃牌者底牌（muck 口径，好友房不泄露）');
+    const hs24fAll = tableView24.handSettlement(g24f3p, { revealMucked: true });
+    ok(hs24fAll.rows.every(r => Array.isArray(r.hole) && r.hole.length === 2),
+      'handSettlement：revealMucked=true 时展示各家底牌（含弃牌者，单机 AI 桌复盘用）');
 
     // 24.3 纯函数 handSettlement：边池合并（同一座位两条 awards 合计 700）
     const g24s = newGame24({
@@ -1639,6 +1652,8 @@ pollT._pollFriend().then(async () => {
       && tableView24.handSettlement({}) === null
       && tableView24.handSettlement({ result: { winners: [], awards: [] }, players: [] }).rows.length === 0,
       'handSettlement：无 result / 无 players / 空座位表安全返回 null 或空行');
+    ok(synth24.rows.every(r => r.hole === null) && Array.isArray(synth24.board) && synth24.board.length === 0,
+      'handSettlement：无 hole 数据时 rows.hole 为 null、board 兜底空数组');
 
     // 24.5 布局与盈亏文案（1~9 行卡高自适应，按钮/提示在卡内）
     ok(fmtHandNet(80) === '+80' && fmtHandNet(-20) === '-20' && fmtHandNet(0) === '0'
@@ -1646,26 +1661,36 @@ pollT._pollFriend().then(async () => {
     let layoutOk24 = true, layoutMsg24 = '';
     for (let n = 1; n <= 9; n++) {
       const L = handSettlementLayout(n);
-      const expH = 52 + n * 22 + 46;
+      const expH = 88 + n * 26 + 46;
+      const rowCardsW = 2 * L.cardW + L.cardGap;
+      const boardEnd = L.cols.cards + 5 * L.boardW + 4 * L.boardGap;
       const good = L.h === expH && L.y >= 46 && L.y + L.h <= 428
         && L.x >= 0 && L.x + L.w <= 926
-        && L.cols.name < L.cols.hand && L.cols.hand < L.cols.commit
+        && L.cols.name < L.cols.cards && L.cols.cards < L.cols.hand && L.cols.hand < L.cols.commit
         && L.cols.commit < L.cols.won && L.cols.won < L.cols.net
+        && L.boardY > L.titleY && L.boardY + L.boardH < L.colHeaderY
+        && L.colHeaderY < L.rowsY && L.rowsY === L.y + 88
+        && L.cols.cards + rowCardsW < L.cols.hand && L.cardH <= L.rowH
+        && boardEnd <= L.x + L.w - 16
         && L.btn.x >= L.x && L.btn.x + L.btn.w <= L.x + L.w
         && L.btn.y >= L.footerY && L.btn.y + L.btn.h <= L.y + L.h
         && L.hintX >= L.x && L.hintY > L.footerY && L.hintY < L.y + L.h;
       if (!good && layoutOk24) { layoutOk24 = false; layoutMsg24 = 'n=' + n + ' ' + JSON.stringify(L); }
     }
-    ok(layoutOk24, 'handSettlementLayout：1~9 行卡高/列序/按钮与提示均在卡内且不出屏'
+    ok(layoutOk24, 'handSettlementLayout：1~9 行卡高/列序/底牌与公共牌带/按钮均在卡内且不出屏'
       + (layoutMsg24 ? '：' + layoutMsg24 : ''));
     const L24_1 = handSettlementLayout(1), L24_4 = handSettlementLayout(4);
     const L24_6 = handSettlementLayout(6), L24_9 = handSettlementLayout(9);
-    ok(L24_1.y === 177 && L24_1.h === 120 && L24_4.y === 144 && L24_4.h === 186
-      && L24_6.y === 122 && L24_6.h === 230 && L24_9.y === 89 && L24_9.h === 296,
-      'handSettlementLayout：1/4/6/9 行卡精确位置（9 行底边 385 仍在屏内）');
+    ok(L24_1.y === 157 && L24_1.h === 160 && L24_4.y === 118 && L24_4.h === 238
+      && L24_6.y === 92 && L24_6.h === 290 && L24_9.y === 53 && L24_9.h === 368,
+      'handSettlementLayout：1/4/6/9 行卡精确位置（9 行底边 421 仍在屏内）');
     ok(handSettlementLayout(0).h === handSettlementLayout(1).h
       && handSettlementLayout(12).h === handSettlementLayout(9).h,
       'handSettlementLayout：行数越界夹取 1~9');
+    ok(L24_4.boardY === L24_4.y + 30 && L24_4.boardY + L24_4.boardH === L24_4.y + 66
+      && L24_4.boardW === 26 && L24_4.boardH === 36
+      && L24_4.cardW === 18 && L24_4.cardH === 23,
+      'handSettlementLayout：公共牌带 26×36、每行底牌 18×23 且与标题/列表头不重叠');
     // 底部操作区：按钮上下留白相等（垂直居中），不再上贴分隔线
     ok(L24_9.btn.y - L24_9.footerY === L24_9.y + L24_9.h - (L24_9.btn.y + L24_9.btn.h)
       && L24_9.hintY === L24_9.btn.y + L24_9.btn.h / 2,
@@ -1687,8 +1712,26 @@ pollT._pollFriend().then(async () => {
     rT.lastAction = {};
     rT.flashes = [];
     rT.nextHandAt = 0;
-    let tx = capture24();
+    const W24 = require('../src/ui/widgets');
+    const origCard24 = W24.card;
+    const drawn24 = [];
+    W24.card = function (g2, x2, y2, w2, h2, code, o) {
+      drawn24.push({ x: x2, y: y2, w: w2, h: h2, code });
+      return origCard24.apply(this, arguments);
+    };
+    let tx;
+    try { tx = capture24(); } finally { W24.card = origCard24; }
     ok(input.hits.some(h => h.tag === 'btn:下一手'), '本地结算单：每手结束渲染「下一手」按钮');
+    const rowCards24 = drawn24.filter(c => c.w === 18 && c.h === 23);
+    const boardCards24 = drawn24.filter(c => c.w === 26 && c.h === 36);
+    ok(rowCards24.length === 8 && boardCards24.length === 5,
+      '本地结算单：实际绘制 4 行×2 张底牌 + 5 张公共牌（row=' + rowCards24.length + ' board=' + boardCards24.length + '）');
+    ok(boardCards24.every(c => c.code === P.cardToCode(g24.board[boardCards24.indexOf(c)]))
+      && rowCards24.filter(c => c.code === 'back').length === 0,
+      '本地结算单：公共牌与各家底牌按引擎数据绘制（无牌背）');
+    ok(rowCards24.every(c => c.x >= L24_4.x && c.x + c.w <= L24_4.x + L24_4.w
+      && boardCards24.every(b => b.x >= L24_4.x && b.x + b.w <= L24_4.x + L24_4.w)),
+      '本地结算单：底牌与公共牌均画在结算卡水平范围内');
     const nextHit24 = input.hits.filter(h => h.tag === 'btn:下一手')[0];
     const btnRect24 = L24_4.btn;
     ok(!!nextHit24 && nextHit24.x === btnRect24.x && nextHit24.y === btnRect24.y
@@ -1703,6 +1746,8 @@ pollT._pollFriend().then(async () => {
     ok(tx.indexOf('两对') >= 0 && tx.indexOf('一对') >= 0 && tx.indexOf('80') >= 0
       && tx.indexOf('投入') >= 0 && tx.indexOf('赢得') >= 0 && tx.indexOf('盈亏') >= 0,
       '本地结算单：牌型/赢得/投入/盈亏列完整');
+    ok(tx.indexOf('公共牌') >= 0 && tx.indexOf('底牌') >= 0,
+      '本地结算单：渲染公共牌带与底牌列表头');
     ok(tx.indexOf('即将自动开始下一手') >= 0 && !tx.some(t => /秒后自动开始下一手/.test(t)),
       '本地结算单：nextHandAt=0 时显示「即将自动开始下一手」');
     ok(!tx.some(t => t.indexOf('本手结束') >= 0 || t.indexOf('你赢下底池') >= 0),
@@ -1746,6 +1791,8 @@ pollT._pollFriend().then(async () => {
     ok(!!ms24 && ms24.rows[0].seat === 0 && ms24.rows[0].isMe && ms24.rows[0].net === 60
       && ms24.pot === 80 && ms24.rows.reduce((s, r) => s + r.net, 0) === 0,
       '镜像端 handSettlement：座位重映射后我在 0 号位 +60、盈亏守恒');
+    ok(ms24.board.length === 5 && ms24.rows.every(r => Array.isArray(r.hole) && r.hole.length === 2),
+      '镜像端 handSettlement：摊牌快照下公共牌 5 张、各行附底牌');
     tx = capture24();
     ok(tx.indexOf('第 1 手结算') >= 0 && tx.indexOf('共 4 人 · 底池 80') >= 0
       && tx.indexOf('苏晴（我）') >= 0 && tx.indexOf('+60') >= 0,
@@ -1790,8 +1837,8 @@ pollT._pollFriend().then(async () => {
     ok(actRes24 === true && c24.game.result && c24.game.result.type === 'fold',
       '生命周期：动作触发本手结束（result.type=fold）');
     ok(c24.phase === 'playing', '生命周期：每手结束仍停在 playing（弹出结算单而非局级结算）');
-    ok(c24.nextHandAt >= t24 + 5000 && c24.nextHandAt <= t24b + 5000,
-      '生命周期：_onHandEnd 设 nextHandAt = now + HAND_END_DELAY_MS(5000)');
+    ok(c24.nextHandAt >= t24 + 8000 && c24.nextHandAt <= t24b + 8000,
+      '生命周期：_onHandEnd 设 nextHandAt = now + HAND_END_DELAY_MS(8000)');
     ok(c24.nextTimer != null, '生命周期：_onHandEnd 挂 nextTimer 自动开下一手');
     ok(c24.timers.length >= 1, '生命周期：nextTimer 登记在 timers（离场可统一清理）');
     c24.nextHand();                // 手动「下一手」/ 定时器到点同一条路径
@@ -1816,6 +1863,44 @@ pollT._pollFriend().then(async () => {
     c24.destroyed = true;
     ok(sngLose.nextHandAt === 0, 'SNG 终局手 _onHandEnd 早退不设 nextHandAt');
     ok(sngWin.nextHandAt === 0 && sngWin.nextTimer === null, 'SNG 夺冠终局清 nextHandAt/nextTimer');
+
+    // 24.10 节奏：AI 思考延迟整体放慢（旧值 620~1140ms → 新值 1050~1800ms）
+    const c24p = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
+    c24p._clearTimers();
+    const gp24 = P.createGame({
+      players: [0, 1, 2, 3, 4].map(i => mk24(i, 1000, i === 0 ? '玩家' : 'B' + i, i === 0)),
+      sb: 10, bb: 20, dealerSeat: 0, seed: 99
+    });
+    gp24.startHand();
+    c24p.game = gp24;
+    c24p.phase = 'playing';
+    const capturedDelays = [];
+    c24p._later = (fn, ms) => { capturedDelays.push(ms); return 1; };
+    for (let i = 0; i < 40; i++) {
+      gp24.seatOf(1).lastReason = '';
+      c24p._scheduleAI(1);
+    }
+    ok(capturedDelays.length === 40 && capturedDelays.every(ms => ms >= 1050 && ms <= 1800),
+      '节奏：AI 普通决策延迟落在 1050~1800ms 慢节奏区间（实测 '
+      + Math.min.apply(null, capturedDelays) + '~' + Math.max.apply(null, capturedDelays) + '）');
+    const bluffDelays = [], valueDelays = [];
+    for (let i = 0; i < 20; i++) {
+      // 座位 4 是 4 号机器人（角色 3 = 激进猛攻，tellPattern.bluffFast）
+      gp24.seatOf(4).lastReason = '诈唬';
+      capturedDelays.length = 0;
+      c24p._scheduleAI(4);
+      bluffDelays.push(capturedDelays[0]);
+      gp24.seatOf(1).lastReason = '价值下注';
+      capturedDelays.length = 0;
+      c24p._scheduleAI(1);
+      valueDelays.push(capturedDelays[0]);
+    }
+    ok(bluffDelays.every(ms => ms >= 550 && ms <= 950) && valueDelays.every(ms => ms >= 1350 && ms <= 2150),
+      '节奏：诈唬 550~950ms、价值 1350~2150ms 慢节奏区间（实测 bluff '
+      + Math.min.apply(null, bluffDelays) + '~' + Math.max.apply(null, bluffDelays) + ' / value '
+      + Math.min.apply(null, valueDelays) + '~' + Math.max.apply(null, valueDelays) + '）');
+    c24p.aiTimer = null;
+    c24p.destroyed = true;
   }
 
   /* ---------- 25) 牌局音效：动作细分 / 公共牌 / 轮到我 / 倒计时 / 限时 / 聊天 ---------- */

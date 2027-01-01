@@ -524,7 +524,7 @@ function main() {
   const s12 = makeScene(g12, { mode: 'friend', phase: 'waiting', room: '547404', host: true, waitSeats: wait12 });
   render('12-friend-8max-waiting', s12.scene, outDir);
 
-  // 13) 单手结算单（6 人桌摊牌）：每手结束弹层，展示各玩家本手盈亏
+  // 13) 单手结算单（6 人桌摊牌）：每手结束弹层，展示公共牌、各家底牌与本手盈亏
   const g13 = newGame(6, { seed: 51 });
   playTo(g13, 3);
   prepareHero(g13, 'Ah', 'Kh');
@@ -535,7 +535,7 @@ function main() {
     const lg = g13.legalActions(s);
     g13.act(s, lg.canCheck ? 'check' : 'call');
   }
-  const s13 = makeScene(g13, { mode: 'ai', nextHandAt: Date.now() + 5000 });
+  const s13 = makeScene(g13, { mode: 'ai', nextHandAt: Date.now() + 8000 });
   render('13-hand-settlement', s13.scene, outDir);
 
   // 14) 单手结算单（9 人桌，最多行数的最挤情况）
@@ -547,7 +547,7 @@ function main() {
     const lg = g14.legalActions(s);
     g14.act(s, lg.canCheck ? 'check' : 'call');
   }
-  const s14 = makeScene(g14, { mode: 'ai', nextHandAt: Date.now() + 5000 });
+  const s14 = makeScene(g14, { mode: 'ai', nextHandAt: Date.now() + 8000 });
   render('14-hand-settlement-9max', s14.scene, outDir);
 
   console.log('\n输出目录：' + outDir);

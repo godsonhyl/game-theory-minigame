@@ -34,7 +34,8 @@ const TICK_MAX = 20;
 const SNG_BLIND_SEC = 180;
 // 单手结算单停留时长（毫秒）：每手结束弹出结算单展示各玩家盈亏，到点自动开下一手；
 // 玩家也可点「下一手」立即继续。9 人桌逐行读完 投入/赢得/盈亏约需这几秒，别调太短。
-const HAND_END_DELAY_MS = 5000;
+// 单手结算单停留时长：结算单现在带各家底牌与公共牌，要给玩家时间看完再自动开下一手。
+const HAND_END_DELAY_MS = 8000;
 
 class TableScene extends Scene {
   onEnter(params) {
@@ -1270,11 +1271,12 @@ class TableScene extends Scene {
     const profile = botIdx >= 0 ? botProfiles.profileFor(botIdx) : null;
     const tell = (profile && profile.tellPattern) || {};
     const baseTalkRate = profile ? (profile.talkRate == null ? 0.35 : profile.talkRate) : 0.35;
-    // 反应时间抖动（马脚）：诈唬急促（心虚）、强牌拖延（装犹豫）。默认 620~1140ms。
-    // 本帧是否诈唬要等 aiDecide 出结果才知，这里先按上一手 lastReason 兜底。
-    let delay = 620 + Math.random() * 520;
-    if (tell.bluffFast && /诈唬/.test((p0 && p0.lastReason) || '')) delay = 300 + Math.random() * 240;
-    else if (/价值|强/.test((p0 && p0.lastReason) || '')) delay = 800 + Math.random() * 600;
+    // 反应时间抖动（马脚）：诈唬急促（心虚）、强牌拖延（装犹豫）。
+    // 整体节奏放慢：普通 1.05~1.80s、诈唬 0.55~0.95s、价值 1.35~2.15s
+    //（旧值 0.62~1.14 / 0.30~0.54 / 0.80~1.40，AI 连着行动时像瞬发，看不清动作）。
+    let delay = 1050 + Math.random() * 750;
+    if (tell.bluffFast && /诈唬/.test((p0 && p0.lastReason) || '')) delay = 550 + Math.random() * 400;
+    else if (/价值|强/.test((p0 && p0.lastReason) || '')) delay = 1350 + Math.random() * 800;
     this.aiTimer = this._later(() => {
       this.aiTimer = null;
       // 首帧守卫：结算/换手后定时器还在跑时不应执行（phase !== playing 也拦）。

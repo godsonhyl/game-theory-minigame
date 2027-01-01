@@ -1650,8 +1650,18 @@
       });
       const loc = s => (s === undefined || s === null || s < 0) ? -1 : (remap[s] !== undefined ? remap[s] : -1);
 
+      // 自己底牌本机留底：快照按 muck 礼仪对弃牌者（包括我自己）一律不下发 hole，
+      // 直接重建会让好友端弃牌后连自己的牌都消失、结算单里我也只剩牌背。
+      // 同一手内保留本机已知的自己的两张底牌（只影响本地显示，不改快照下发口径）。
+      const prevMe = Array.isArray(game.players)
+        ? game.players.find(p => p && p.seat === 0) : null;
+      const sameHandPrev = !!(prevMe && Array.isArray(prevMe.hole) && prevMe.hole.length === 2
+        && Number(game.handNo) > 0 && Number(game.handNo) === Number(snap.handNo));
+      const prevMyHole = sameHandPrev ? prevMe.hole.slice(0, 2) : null;
+
       game.players = snap.players.map(p => {
-        const hole = Array.isArray(p.hole) ? p.hole.map(codeToCard).filter(c => c >= 0) : [];
+        let hole = Array.isArray(p.hole) ? p.hole.map(codeToCard).filter(c => c >= 0) : [];
+        if (hole.length === 0 && prevMyHole && loc(p.seat) === 0) hole = prevMyHole.slice();
         return {
           id: p.id, name: p.name, seat: loc(p.seat),
           stack: p.stack, isHuman: !!p.isHuman,

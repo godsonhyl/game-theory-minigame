@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.6.0',
-  desc: '音效链路换为 PCM→WAV 落盘 + InnerAudioContext 六槽位，obeyMuteSwitch=false 不跟随 iOS 静音键',
+  version: '0.6.1',
+  desc: '单手结算单附各家底牌与公共牌 + 节奏放慢（AI 思考 1.05~1.8s，结算停留 8s）',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

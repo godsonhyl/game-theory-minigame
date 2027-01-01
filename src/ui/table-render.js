@@ -457,13 +457,16 @@ function renderGame(g, hit, scene) {
 
 /**
  * 单手结算单布局（渲染与单测共用）：按玩家行数自适应该卡高度，纵向居中在
- * 顶栏（46）以下的可视区。最多 9 行时 h=296、y=89、底边 385，仍在 926×428 内；
- * 列固定为 玩家 | 牌型/结果 | 投入 | 赢得 | 盈亏（右侧三列右对齐）。
+ * 顶栏（46）以下的可视区。卡内分四段：标题行 → 公共牌带（5 张）→ 列表头 →
+ * 玩家行（每行：玩家名 + 两张底牌 + 牌型/结果 + 投入/赢得/盈亏）→ 底部操作区。
+ * 最多 9 行时 h=368、y=53、底边 421，仍在 926×428 内；1 行时 h=160 居中。
  * 改行高/列位必须同步 tests/test-minigame-runtime.js 的 handSettlementLayout 断言。
  */
 const HAND_SETTLE = {
-  w: 452, headerH: 52, rowH: 22, footerH: 46, padX: 18,
-  cols: { hand: 136, commit: 262, won: 354, net: 434 },
+  w: 520, headerH: 88, rowH: 26, footerH: 46, padX: 16,
+  boardW: 26, boardH: 36, boardGap: 5,
+  cardW: 18, cardH: 23, cardGap: 2,
+  cols: { cards: 96, hand: 142, commit: 300, won: 396, net: 504 },
   btnW: 96, btnH: 30
 };
 
@@ -478,13 +481,24 @@ function handSettlementLayout(rowCount) {
   return {
     w, h, x, y,
     rowH: HAND_SETTLE.rowH,
-    titleY: y + 20,
-    colHeaderY: y + 40,
-    dividerY: y + 47,
+    titleY: y + 18,
+    // 公共牌带：卡内左侧「公共牌」标签，右侧 5 个牌位（与每行底牌列左对齐）
+    boardLabelY: y + 48,
+    boardY: y + 30,
+    boardW: HAND_SETTLE.boardW,
+    boardH: HAND_SETTLE.boardH,
+    boardGap: HAND_SETTLE.boardGap,
+    // 每行两张小底牌
+    cardW: HAND_SETTLE.cardW,
+    cardH: HAND_SETTLE.cardH,
+    cardGap: HAND_SETTLE.cardGap,
+    colHeaderY: y + 76,
+    dividerY: y + 84,
     rowsY: y + HAND_SETTLE.headerH,
     footerY: rowsBottom,
     cols: {
       name: x + HAND_SETTLE.padX,
+      cards: x + HAND_SETTLE.cols.cards,
       hand: x + HAND_SETTLE.cols.hand,
       commit: x + HAND_SETTLE.cols.commit,
       won: x + HAND_SETTLE.cols.won,
@@ -521,7 +535,10 @@ function fmtHandNet(n) {
  */
 function renderHandSettlement(g, hit, scene) {
   const game = scene.game;
-  const data = tableView.handSettlement(game);
+  // 单机 AI / SNG 桌展示弃牌者底牌（方便复盘 AI 为什么弃牌）；好友房保持
+  // muck 礼仪（只亮我 + 摊牌已亮牌者），不在结算单里泄露好友弃掉的牌。
+  const revealMucked = scene.mode === 'ai' || scene.mode === 'sng';
+  const data = tableView.handSettlement(game, { revealMucked });
   if (!data || !data.rows.length) return;
   const L = handSettlementLayout(data.rows.length);
   // 模态压暗：只压顶栏以下，顶栏的手数/盲注仍可见（与 renderSettlement 同口径）
@@ -539,16 +556,30 @@ function renderHandSettlement(g, hit, scene) {
     size: theme.font.xs, color: C.muted, align: 'right'
   });
 
+  // ── 公共牌带：标签 + 5 个牌位（未发的牌位画空槽，布局不跳动）──
+  W.text(g, '公共牌', L.cols.name, L.boardLabelY, { size: 9, color: C.dim });
+  const board = data.board || [];
+  for (let i = 0; i < 5; i++) {
+    const bx = L.cols.cards + i * (L.boardW + L.boardGap);
+    if (board[i]) {
+      W.card(g, bx, L.boardY, L.boardW, L.boardH, board[i]);
+    } else {
+      W.roundRect(g, bx, L.boardY, L.boardW, L.boardH, 5,
+        'rgba(255,255,255,0.035)', 'rgba(217,178,103,0.16)', 1);
+    }
+  }
+
   // ── 列表头 ──
   const col = L.cols;
   W.text(g, '玩家', col.name, L.colHeaderY, { size: 9, color: C.dim });
+  W.text(g, '底牌', col.cards, L.colHeaderY, { size: 9, color: C.dim });
   W.text(g, '牌型/结果', col.hand, L.colHeaderY, { size: 9, color: C.dim });
   W.text(g, '投入', col.commit, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
   W.text(g, '赢得', col.won, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
   W.text(g, '盈亏', col.net, L.colHeaderY, { size: 9, color: C.dim, align: 'right' });
   W.divider(g, L.x + 14, L.dividerY, L.w - 28, 'rgba(42,86,70,0.55)');
 
-  // ── 玩家行（赢家在前）──
+  // ── 玩家行（赢家在前）：每行附两张底牌 ──
   data.rows.forEach((r, i) => {
     const ry = L.rowsY + i * L.rowH;
     const cy = ry + L.rowH / 2;
@@ -564,8 +595,22 @@ function renderHandSettlement(g, hit, scene) {
       size: theme.font.sm,
       weight: r.isMe || r.isWinner ? '700' : '400',
       color: r.isMe ? C.gold : (r.folded && !r.isWinner ? C.muted : C.text),
-      maxWidth: 108
+      maxWidth: 76
     });
+    // 底牌：可见者画明牌；未公开（好友房弃牌 / muck）画半透明牌背
+    const cardY = Math.round(ry + (L.rowH - L.cardH) / 2);
+    for (let k = 0; k < 2; k++) {
+      const cx = col.cards + k * (L.cardW + L.cardGap);
+      const code = r.hole && r.hole[k] ? r.hole[k] : null;
+      if (code) {
+        W.card(g, cx, cardY, L.cardW, L.cardH, code);
+      } else {
+        g.save();
+        g.globalAlpha = 0.5;
+        W.card(g, cx, cardY, L.cardW, L.cardH, 'back');
+        g.restore();
+      }
+    }
     const status = r.handName || (r.isWinner ? '获胜' : (r.folded ? '弃牌' : '—'));
     W.text(g, status, col.hand, cy, {
       size: theme.font.xs,
