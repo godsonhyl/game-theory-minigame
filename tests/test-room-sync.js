@@ -321,7 +321,13 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     ok(/function buildWaitLayout\(rows, hostState, maxSeats, mySeat, nowMs, hostUid\)/.test(rsSrc),
       'M3 客户端契约：buildWaitLayout 第 6 参 hostUid 可选（向后兼容）');
     // M3 接线守卫：小游戏 TableScene 必须按房间真实 owner_id 定位房主行
-    const tableSrcM3 = fs.readFileSync(tablePath, 'utf8');
+    // TableScene 已按职责拆成 table*.js 子模块（prototype 注入），接线守卫需覆盖全部源码
+    const sceneDir = path.dirname(tablePath);
+    const tableSrcM3 = fs.readdirSync(sceneDir)
+      .filter(f => /^table.*\.js$/.test(f))
+      .sort()
+      .map(f => fs.readFileSync(path.join(sceneDir, f), 'utf8'))
+      .join('\n');
     ok(/this\.roomOwnerUid\s*=\s*room\.owner_id/.test(tableSrcM3),
       'M3 接线：_enterFriend 把查到的 room.owner_id 存入 this.roomOwnerUid');
     ok(/roomSync\.hostStateOf\(rows,\s*this\.roomOwnerUid\)/.test(tableSrcM3),

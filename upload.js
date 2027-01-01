@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.6.3',
-  desc: '结算单高亮最佳五张 + 9 人桌底牌放大到 20×26 + 昵称省略号 + 音效分帧预热',
+  version: '0.7.0',
+  desc: '结构重构：table.js / table-render.js 按职责拆分为 8 个子模块，行为不变',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

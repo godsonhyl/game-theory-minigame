@@ -18,8 +18,8 @@
 ├── src/                        小游戏运行时与场景（Canvas UI）
 │   ├── main.js                 启动器：登录、启动 query、主循环
 │   ├── runtime/                env（getApp shim + wx 适配）/ canvas / input / scene / theme
-│   ├── ui/                     widgets（按钮/牌/头像/弹层）/ table-render（牌桌与座位环）
-│   └── scenes/                 home / table / profile / replay / puzzle
+│   ├── ui/                     widgets / table-render（主渲染+聚合导出）+ table-layout / table-settlement / table-log / table-overlays
+│   └── scenes/                 home / profile / replay / puzzle / table（主类）+ table-constants / table-friend-sync / table-sng / table-ui-actions
 ├── tests/                      全部测试（tests/legacy 为旧页面时代归档，不纳入 npm test）
 ├── scripts/                    校验与工具（scripts/legacy 为 WXML 视觉回归归档）
 ├── prototype/                  浏览器可玩原型（对照参考）
@@ -39,7 +39,7 @@
 7. **好友端也是可操作端**：`remoteMode` 只表示"非权威端"，不等于"只读"。镜像端轮到自己时照常渲染行动栏，动作经 `roomSync.pushAction` 上行、由房主 `_act` 应用；上行期间 `pendingAct` 锁按钮（房主消化或 6s 超时解锁），避免重复提交。房主广播的 state 里带 `legal`（当前行动者合法性），镜像端经 `loadSnapshot` 存到 `game.remoteLegal`，`TableScene._legal()` 优先用它——镜像自己算不出"短全下封锁加注权"这类细节。
 8. **设置五项必须走 `settings.js`**：`fourColor / sound / vibrate / animation / aiUnlimited`，UI 入口是 `src/ui/settings-sheet.js`（牌桌顶栏「设置」与首页「牌桌设置」共用）。音效开关由 `sfx.play()` 统一读取，不要在调用点各自判断；历史遗留的 `soundOn` 键已废弃。
 9. **教学层只服务练习模式**：教练建议（`P.advise(..., { practiceMode: true })` + `advisor`）在 `mode !== 'ai'` 或 `remoteMode` 时一律返回 null，与引擎侧 `practiceMode` 闸门构成双保险；对手读数卡吃 `logic/utils/opponent-stats.js`（本桌滚动统计，VPIP 一手只计一次、盲注与过牌不计），好友房同样可用（只是给的是真人数据）。长按判定在 `InputManager.onTouchEnd` 里按按住时长完成，没有定时器。
-10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-render.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
+10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-layout.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
 11. **配色与牌面样式只在 `src/runtime/theme.js` + `widgets.card()`**：新增颜色先看 `theme.color` 有没有现成键，不要在渲染代码里写死十六进制；牌面的花色一律用 `widgets.suitShape()` 矢量画（**不要**改回 ♠♣♦♥ 字体字形——各字体字号占比/基线不同，四花会大小不一）；`card()` 的 `opt.tuck` 传**数字**（被面板压住的像素高），字与花都收进可见区，`npm run test:card-ui` 守这条。
 12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 14 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满、单手结算单 6 人 / 9 人）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
 13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && !!params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。涨盲有封顶 `sngBlindCap()` = `max(初始bb=30, min(30×16, buyIn/2))`（=480），到达后 `sngBlindCapped=true` 只 toast 一次并停止翻倍；涨盲间隔文案统一走 `table-format.fmtMinutes()`（秒→「N 秒 / N 分钟 / N.N 分钟」）。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
@@ -55,7 +55,8 @@
 23. **单手结算单（每手结束弹层）**：`phase === 'playing' && game.result` 时 `renderHandSettlement` 在日志层后绘制结算单（与 `phase === 'result'` 的局级结算 `renderSettlement` 互斥），数据由 `logic/utils/table-view.js` 的纯函数 `handSettlement(game, { revealMucked })` 推导：`net = awards 合计 − committed`，零和；不参位座位（`sittingOut`/淘汰/中途站起无投入）过滤，中途站起但已投入的仍计入保守恒；改参局判定要同步本地与镜像两端。结算单同时摆出公共牌（5 个牌位，未发画空槽）与每行两张小底牌：默认只亮我 + 摊牌已亮牌者（muck 口径，好友房不泄露），`revealMucked` 仅单机 `ai`/`sng` 传 true 展示弃牌者底牌；`loadSnapshot` 同一手内保留本机已知的自己的底牌（快照按 muck 对弃牌者含本人不下发，直接重建会让好友端弃牌后自己的牌消失）。`HAND_END_DELAY_MS = 8000` 后自动 `nextHand()`，`nextHandAt`（截止时间戳，供倒计时）必须在 `onEnter` / `_startHand` / `nextHand` / `_onMatchEnd` / `restart` / `_abortToWaiting` 全部清零；本地权威端显示倒计时 +「下一手」按钮，`remoteMode` 只显示「等待房主开下一手…」（不显示按钮与倒计时）。旧的「手结束横幅 + 下一手按钮」已删，不要恢复。**跳过结算**：本地权威端在结算单开头先注册 `settle:skip` 命中区（顶栏以下全屏，`onLongPress` 空实现吞掉长按，避免长按看结算松手变跳过），点在它之后注册的「下一手」按钮仍优先命中；`remoteMode` 不注册（好友端不能本地推进会打乱镜像）；倒计时文案带「· 点击跳过」。**赢家标识不靠颜色**：有牌型名时写「牌型 · 胜」，只有绿条/绿色不足以区分。**结算停留期间不弹读数卡**：`showOpponentCard` 在 `game.result` 存在时返回 null，`renderTable` 在 `handSettling` 帧也不画残留的 `oppCard`（否则盖在结算单上）。好友端倒计时按第 21 条 `nextHandAt` 广播驱动。**布局（`HAND_SETTLE`，单测 `handSettlementLayout` 守值）**：w=520、headerH=84、rowH=28、footerH=42；公共牌 26×36、每行底牌 20×26（0.6.3 由 18×23 放大，9 人桌花色才分得清）；9 行 h=378、y=48、底边 426（上下各留 2px）；cols = cards 92 / hand 140 / commit 300 / won 396 / net 504。**最佳五张高亮**：`handSettlement` 每行带 `best`（5 张 code，取自 `showdownReveal[seat].hand`，回退 `evals[seat].hand` 展示串转码；弃牌局 null），渲染层只取赢家的 `best` 并对公共牌带 + 赢家底牌套 `W.card(..., { highlight: true })` 金框（输家不套，避免满屏金边）。昵称列超宽用 `fitText` 省略号截断（带记忆化），不用 `fillText` 的 `maxWidth` 压扁字形。
 24. **节奏常量**：AI 思考延迟在 `table.js._scheduleAI()`（普通 1050~1800ms、诈唬 550~950ms、价值 1350~2150ms；旧 620~1140ms 太快，AI 连动像瞬发），结算停留 `HAND_END_DELAY_MS = 8000`；调慢后别把门槛再压回 1s 内，`test-minigame-runtime` 24.10 守区间。
 25. **音效走 `logic/utils/sfx.js` 的「PCM→WAV 落盘 + InnerAudioContext」链路**：运行时离线合成 23 个音色（16-bit / 22050Hz 单声道 WAV）写到 `wx.env.USER_DATA_PATH/sfx_poker_v1/`，首次触控 `unlock()` 预热，6 个 InnerAudioContext 槽位轮转播放；`setInnerAudioOption({ obeyMuteSwitch: false, mixWithOther: true })` 保证 iOS 静音键不静音。**不要改回 `wx.createWebAudioContext`**——部分真机 state=running 仍无声、iOS 静音键整路静音（0.5.8/0.5.9 踩过）。新增音色只需在 `VOICES` 加一条 `{ dur, vol, make(o) }`（用 `o.osc(start, freq, dur, type, amp, glideTo)`），包体零音频资源。音效开关仍由 `play()` 统一读 `settings.sound`（settings 模块引用缓存为 `settingsRef`，别每次 play 都 require）。**分帧预热**：`unlock()` 只同步合成前 `WARM_SYNC=2` 个（deal/click，按 `WARM_ORDER` 优先），其余每 `WARM_DELAY=16ms` 合成 `WARM_CHUNK=3` 个，避免首触控回调里一次性做 23 次合成+写盘卡顿；未预热的音色 `play()` 时仍按需同步合成，功能不受影响。
-26. **渲染热路径不重复造对象**：牌桌底径向渐变用 `table-render.js` 的 `feltGradient(g)`（WeakMap 按 ctx 缓存，`createRadialGradient` 只在首帧调一次；拿不到渐变时退纯色 `C.felt` 兜底）；结算单昵称截断用 `fitText`（按 文案/字号/字重/宽度 记忆化 `measureText`）。新增每帧绘制逻辑时别在 render 里直接 `measureText` 或重建渐变。
+26. **渲染热路径不重复造对象**：牌桌底径向渐变用 `table-layout.js` 的 `feltGradient(g)`（WeakMap 按 ctx 缓存，`createRadialGradient` 只在首帧调一次；拿不到渐变时退纯色 `C.felt` 兜底）；结算单昵称截断用 `fitText`（按 文案/字号/字重/宽度 记忆化 `measureText`）。新增每帧绘制逻辑时别在 render 里直接 `measureText` 或重建渐变。
+27. **table 与 table-render 的模块化分工（0.7 拆分）**：`src/scenes/table.js` 只留 `TableScene` 主类（开局/发牌/行动/加注/AI 调度/主循环，约 1280 行），末尾按 `install(TableScene)` 挂载三个 prototype 注入模块：`table-friend-sync.js`（好友房云同步/等待室/房间生命周期）、`table-sng.js`（淘汰名次/涨盲封顶/局级收尾）、`table-ui-actions.js`（读数卡/教练/菜单/聊天/分享）；共享常量 `BOT_NAMES/TICK_MAX/SNG_BLIND_SEC/HAND_END_DELAY_MS` 集中在 `table-constants.js`，子模块**禁止** require `table.js`（避免循环依赖），统一通过 `this.xxx` 调其它方法。`src/ui/table-render.js` 只留 `renderTable/renderGame/renderActionBar/renderRaisePanel/renderWaiting` 与聚合导出，几何常量和缓存工具在 `table-layout.js`，结算单在 `table-settlement.js`，动作标签/底池/日志在 `table-log.js`，教练卡/读数卡/详情弹层在 `table-overlays.js`；对外仍以 `table-render.js` 的原导出清单为准（聚合重导出同一函数引用，不改调用方）。新增任何子模块都要同步 `pack.js` 的 `required` 清单（否则打包缺文件），并留意 `tests/test-room-sync.js` 的 M3 静态接线守卫与 `tests/test-minigame-runtime.js` 的 `sfx.play` 字面量扫描已覆盖全部 `table*.js`。
 
 ## 常用命令
 
@@ -66,7 +67,7 @@ npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Ca
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.6.3.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.7.0.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

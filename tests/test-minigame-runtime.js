@@ -2082,7 +2082,8 @@ pollT._pollFriend().then(async () => {
     const fsMod = require('fs');
     const pathMod = require('path');
     const missingNames = [];
-    ['src/scenes/table.js', 'src/main.js'].forEach(rel => {
+    ['src/scenes/table.js', 'src/scenes/table-friend-sync.js', 'src/scenes/table-sng.js',
+      'src/scenes/table-ui-actions.js', 'src/main.js'].forEach(rel => {
       const src = fsMod.readFileSync(pathMod.join(__dirname, '..', rel), 'utf8');
       src.replace(/sfx\.play\('([a-z0-9_]+)'\)/g, (m, n) => {
         if (!sfxMod.has(n)) missingNames.push(rel + ':' + n);
@@ -2375,6 +2376,35 @@ pollT._pollFriend().then(async () => {
       if (had.inner) global.wx.createInnerAudioContext = saved.inner; else delete global.wx.createInnerAudioContext;
       if (had.opt) global.wx.setInnerAudioOption = saved.opt; else delete global.wx.setInnerAudioOption;
     }
+  }
+
+  // 模块化结构守卫：TableScene 子模块挂载、打包清单、渲染聚合导出
+  {
+    const fsS = require('fs');
+    const pathS = require('path');
+    const root = pathS.join(__dirname, '..');
+    const injected = ['_pollFriend', '_syncStep', '_buildWaitSeats', 'beforeBack', 'leaveRoom',
+      '_sngCheckFinalize', 'sngBlindCap', '_onMatchEnd', 'showOpponentCard', '_advice',
+      'openSettings', 'openChat', 'sendEmote'];
+    ok(injected.every(k => typeof TableScene.prototype[k] === 'function'),
+      'TableScene 子模块：好友同步/SNG/交互动作方法已挂载到 prototype');
+    const packSrc = fsS.readFileSync(pathS.join(root, 'pack.js'), 'utf8');
+    const modules = ['src/scenes/table-constants.js', 'src/scenes/table-friend-sync.js',
+      'src/scenes/table-sng.js', 'src/scenes/table-ui-actions.js',
+      'src/ui/table-layout.js', 'src/ui/table-settlement.js', 'src/ui/table-log.js',
+      'src/ui/table-overlays.js'];
+    ok(modules.every(m => fsS.existsSync(pathS.join(root, m)) && packSrc.indexOf("'" + m + "'") >= 0),
+      '模块化：8 个新子模块存在且均列入 pack.js 必需文件清单');
+    const settle = require('../src/ui/table-settlement');
+    const logMod = require('../src/ui/table-log');
+    const layoutMod = require('../src/ui/table-layout');
+    const overlays = require('../src/ui/table-overlays');
+    const render = require('../src/ui/table-render');
+    ok(render.handSettlementLayout === settle.handSettlementLayout
+      && render.livePotLayers === logMod.livePotLayers
+      && render.seatPositions === layoutMod.seatPositions
+      && render.oppCardLayout === overlays.oppCardLayout,
+      '渲染聚合导出：table-render 与 4 个子模块共享同一实现引用');
   }
 
   report();
