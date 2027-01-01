@@ -350,8 +350,8 @@ class HomeScene extends Scene {
 
     W.divider(g, 32, 156, 288);
     // 「快速开局」的位置留给「继续牌局」（有未打完的本地进度时）——
-    // 不新增第 7 个按钮（左栏 166+6*39=400 已顶到面板底边），而是复用这一格：
     // 有进度 = 继续上次的筹码与手数，无进度 = 一键入桌。
+    // 7 个入口统一按 35px 步距、28px 高排布（164 + 6*35 + 28 = 402，面板底 410）。
     const prog = this.progress;
     const buttons = [
       { label: 'AI 对战', sub: '选择难度 · 边池 / 牌力分析', variant: 'primary', act: () => this._aiMode() },
@@ -370,15 +370,20 @@ class HomeScene extends Scene {
       { label: '对局复盘', sub: (this.replayCount || 0) + ' 局本地存档', variant: 'ghost', act: () => {
         const { ReplayScene } = require('./replay');
         r.push(ReplayScene);
-      } }
+      } },
+      { label: '起手牌表', sub: '169 种翻前起手牌分档', variant: 'ghost',
+        tag: 'home:hand-chart', act: () => {
+          const { HandChartScene } = require('./hand-chart');
+          r.push(HandChartScene);
+        } }
     ];
     buttons.forEach((b, i) => {
-      const y = 166 + i * 39;
+      const y = 164 + i * 35;
       W.button(g, mgr.input, {
-        x: 32, y, w: 124, h: 32, label: b.label, variant: b.variant, fontSize: theme.font.sm,
-        onClick: b.act
+        x: 32, y, w: 124, h: 28, label: b.label, variant: b.variant, fontSize: theme.font.sm,
+        tag: b.tag, onClick: b.act
       });
-      W.text(g, b.sub, 166, y + 16, { size: theme.font.xs, color: C.muted });
+      W.text(g, b.sub, 166, y + 14, { size: theme.font.xs, color: C.muted });
     });
 
     // ── 右侧：好友房 ──

@@ -14,12 +14,12 @@
 ├── core/poker-core.js          纯逻辑德州扑克引擎（权威源）
 ├── logic/                      共享纯逻辑层（原 miniprogram/utils，零转译复用）
 │   ├── core/poker-core.js      引擎副本（与根 core/ 逐字节一致，测试守卫）
-│   └── utils/                  auth / cloud / room-sync / sfx / 题库 / 存档 / 内联云 SDK
+│   └── utils/                  auth / cloud / room-sync / sfx / advisor / hand-chart / 题库 / 存档 / 内联云 SDK
 ├── src/                        小游戏运行时与场景（Canvas UI）
 │   ├── main.js                 启动器：登录、启动 query、主循环
 │   ├── runtime/                env（getApp shim + wx 适配）/ canvas / input / scene / theme
 │   ├── ui/                     widgets / table-render（主渲染+聚合导出）+ table-layout / table-settlement / table-log / table-overlays
-│   └── scenes/                 home / profile / replay / puzzle / table（主类）+ table-constants / table-friend-sync / table-sng / table-ui-actions
+│   └── scenes/                 home / profile / replay / puzzle / hand-chart / table（主类）+ table-constants / table-friend-sync / table-sng / table-ui-actions
 ├── tests/                      全部测试（tests/legacy 为旧页面时代归档，不纳入 npm test）
 ├── scripts/                    校验与工具（scripts/legacy 为 WXML 视觉回归归档）
 ├── prototype/                  浏览器可玩原型（对照参考）
@@ -60,6 +60,8 @@
 
 28. **P0 运行时加固（0.7.1）**：`SceneManager.step()` 在帧内 try/catch 隔离 `update/draw` 异常（`start()` 的 loop 再兜一层），`_onFrameError()` 调 `env.logRuntimeError()`（console + `wx.getRealtimeLogManager().error`）并在连续 `MAX_FRAME_ERRORS=3` 帧异常时 `reLaunch(HomeScene)` + toast，避免一帧抛错永久卡死；`main.start()` 注册 `wx.onError` / `onUnhandledRejection` 走同一入口。输入 `InputManager` 绑 `wx.onTouchCancel`、按 `identifier` 记录 `activeId`，多指时忽略第二指按下与非首指抬手，手势取消清 `start/activeId`。切后台回前台由 `main` 的 `wx.onShow` → `SceneManager.onShow()`（复位时钟 + 调当前场景 `onShow`，异常隔离）：`HomeScene.onShow` 刷新本地数据与房间列表；`TableScene.onShow`（`table-friend-sync.js`）只补拉一次 `_pollFriend()`，**不要调 `_syncStep()`**（会与被系统挂起的旧 timer 形成双轮询循环）。`table-log.js` 的 `wrapRows` 按 文本/字号/宽度 记忆化（上限 600 清空）；新增每帧 `measureText` 时照此缓存。
 
+29. **起手牌热力表（0.8.0，纯静态教学）**：`logic/utils/hand-chart.js` 把 `advisor.classifyHole` 的 169 种翻前起手牌包装成 13×13 矩阵数据（`chartMatrix()` / `allCells()` / `handCell(hi,lo,suited)`），`TIERS` 五档与 `TIER_BY_TAG` 是分档与文案的唯一来源，**不要另起评分口径**（表内与教练卡说法必须一致）。`src/scenes/hand-chart.js` 的 `HandChartScene` 从首页左栏第 7 项「起手牌表」（tag `home:hand-chart`）进入；上三角每格上半=同花(s)、下半=非同花(o)、对角=口袋对子，共登记 169 个命中区；格内色块按 `TIER_STYLE`，选中格用金框 + 白色角标（金色顶档格上金框对比不足），右侧详情给示例牌面、档位、牌理与同点数 s/o 对照。只做翻前静态分档科普，**不在对局中调用、不产实时行动建议**（合规硬约束同每日一题）。新增教学场景须同步 `pack.js` 的 `required` 清单与 `scripts/preview-hand-chart.js` 视觉预览。
+
 ## 常用命令
 
 ```bash
@@ -69,7 +71,8 @@ npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Ca
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.7.1.zip（主包上限 4MB）
+node scripts/preview-hand-chart.js  # 起手牌热力表预览（SELECT=72o 可指定选中牌）
+npm run pack             # 生成 dist/game-theory-minigame-0.8.0.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

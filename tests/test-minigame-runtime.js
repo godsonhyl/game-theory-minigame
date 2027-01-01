@@ -2556,6 +2556,96 @@ pollT._pollFriend().then(async () => {
     m2.stop();
   }
 
+  /* ---------- 28) 起手牌热力表（169 种分档 + 场景交互与布局） ---------- */
+  {
+    const hc = require('../logic/utils/hand-chart');
+    const { HandChartScene, LAYOUT, chartLayout } = require('../src/scenes/hand-chart');
+    const { classifyHole } = require('../logic/utils/advisor');
+
+    const cells = hc.allCells();
+    const matrix = hc.chartMatrix();
+    ok(hc.RANKS.join('') === 'AKQJT98765432', '热力表点数行序 A..2');
+    ok(matrix.length === 13 && matrix.every(r => r.length === 13), '热力表为 13×13 矩阵');
+    ok(matrix.every((r, i) => r.every((e, j) => (e === null) === (j < i))),
+      '矩阵左下三角为空、右上三角含对角有效');
+    ok(cells.length === 169, '覆盖全部 169 种起手牌（13 对子 + 78s + 78o）');
+    ok(new Set(cells.map(c => c.key)).size === 169, '169 个起手牌简码互不重复');
+    ok(cells.filter(c => c.pair).length === 13
+      && cells.filter(c => !c.pair && c.suited).length === 78
+      && cells.filter(c => !c.pair && !c.suited).length === 78,
+      '对子 13 / 同花 78 / 非同花 78 分类正确');
+    ok(cells.every(c => c.tier >= 1 && c.tier <= 5 && hc.TIER_BY_TAG[c.tag]
+      && hc.TIER_BY_TAG[c.tag].tier === c.tier && c.hint.length > 4),
+      '每格五档 tier/tag/牌理文案完整一致');
+    ok(cells.every(c => c.sample.length === 2
+      && c.sample.every(code => P.codeToCard(code) >= 0)
+      && classifyHole(c.sample.map(P.codeToCard)).tag === c.tag),
+      '示例牌合法且与 advisor.classifyHole 分档口径完全一致');
+    ok(hc.handCell(12, 11, true).code === 'AKs' && hc.handCell(12, 11, false).code === 'AKo'
+      && hc.handCell(12, 12, false).code === 'AA' && hc.handCell(12, 12, false).pair === true,
+      '简码规则：同花 s / 非同花 o / 对子整格');
+
+    // 几何：矩阵与详情面板都在 926×428 内且不重叠
+    const matRight = LAYOUT.x + 13 * LAYOUT.cellW;
+    const matBottom = LAYOUT.y + 13 * LAYOUT.cellH;
+    const d = LAYOUT.detail;
+    ok(LAYOUT.x > 0 && matRight < d.x && d.x + d.w <= 926
+      && LAYOUT.y > 46 && matBottom <= 428 && d.y > 46 && d.y + d.h <= 428,
+      '热力表矩阵与详情面板均在主屏内且互不重叠');
+
+    // 首页入口 → 点击后进入热力表场景
+    mgr.reLaunch(HomeScene);
+    mgr.step(0.016);
+    const homeHit = input.hits.filter(h => h.tag === 'home:hand-chart')[0];
+    ok(!!homeHit && homeHit.y + homeHit.h <= 410,
+      '首页左栏含「起手牌表」入口且不越出面板底边');
+    homeHit.onClick();
+    const hs = mgr.current();
+    ok(hs instanceof HandChartScene, '点击首页入口进入 HandChartScene');
+    ok(hs.selected && hs.selected.code === 'AKs', '默认选中 AKs');
+
+    const textsHC = [];
+    const captureHC = () => {
+      textsHC.length = 0;
+      ctxStub.fillText = s => textsHC.push(String(s));
+      try { mgr.step(0.016); } finally { delete ctxStub.fillText; }
+      return textsHC;
+    };
+    const txHC = captureHC();
+    ok(txHC.indexOf('起手牌热力表') >= 0 && txHC.indexOf('AKs') >= 0
+      && txHC.indexOf('顶档') >= 0 && txHC.indexOf('AK 同花') >= 0
+      && txHC.some(t => t.indexOf('同花比非同花') >= 0 || t.indexOf('同花与否同档') >= 0),
+      '热力表渲染：标题/图例/选中牌详解与同点数对照文案完整');
+    const chartHits = input.hits.filter(h => h.tag && h.tag.indexOf('chart:') === 0);
+    ok(chartHits.length === 169 && new Set(chartHits.map(h => h.tag)).size === 169,
+      '热力表登记 169 个格子命中区（对子整格 + 非对子上下半格，简码唯一）');
+    ok(chartHits.every(h => h.x >= LAYOUT.x - 1 && h.x + h.w <= matRight + 1
+      && h.y >= LAYOUT.y - 1 && h.y + h.h <= matBottom + 1),
+      '所有格子命中区落在矩阵范围内');
+
+    // 点非同花垃圾牌、口袋对子：选中态与详情文案同步切换
+    const hit72o = chartHits.filter(h => h.tag === 'chart:72o')[0];
+    ok(!!hit72o && hit72o.h < LAYOUT.cellH, '72o 命中区是非同花下半格');
+    hit72o.onClick();
+    captureHC();
+    ok(hs.selected.code === '72o' && hs.selected.tier === 5
+      && textsHC.indexOf('72o') >= 0 && textsHC.indexOf('垃圾牌') >= 0,
+      '点击 72o 下半格：选中非同花垃圾牌并刷新详解');
+    const hitAA = chartHits.filter(h => h.tag === 'chart:AA')[0];
+    ok(!!hitAA && hitAA.h === LAYOUT.cellH, 'AA 对子命中区为整格');
+    hitAA.onClick();
+    captureHC();
+    ok(hs.selected.code === 'AA' && hs.selected.pair === true
+      && textsHC.some(t => t.indexOf('对子不区分花色') >= 0),
+      '点击 AA 对子整格：显示对子专用对照说明');
+
+    // 打包清单守卫
+    const packSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'pack.js'), 'utf8');
+    ok(packSrc.indexOf('src/scenes/hand-chart.js') >= 0
+      && packSrc.indexOf('logic/utils/hand-chart.js') >= 0,
+      'pack.js required 清单包含起手牌表场景与纯逻辑模块');
+  }
+
   report();
 }).catch(e => {
   console.error('异步测试段异常：', e);
