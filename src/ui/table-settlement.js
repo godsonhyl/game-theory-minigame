@@ -4,6 +4,7 @@
 const theme = require('../runtime/theme');
 const W = require('./widgets');
 const tableView = require('../../logic/utils/table-view');
+const { settlementTip } = require('../../logic/utils/review-check');
 const { C, CX, fitText, fmtHandNet } = require('./table-layout');
 
 /**
@@ -125,6 +126,11 @@ function renderHandSettlement(g, hit, scene) {
     board.forEach(c => { if (set.has(c)) boardHi.add(c); });
   });
   W.text(g, '公共牌', L.cols.name, L.boardLabelY, { size: 9, color: C.dim });
+  // 教学角标：一句静态牌理解释「这手为什么赢」，与最佳五张金框呼应。
+  // 只在本手结束后展示，不给对局中的实时行动建议（合规口径同起手牌热力表）。
+  W.text(g, settlementTip(data), L.x + L.w - HAND_SETTLE.padX, L.boardLabelY, {
+    size: 9, color: C.goldDim, align: 'right', maxWidth: 248
+  });
   for (let i = 0; i < 5; i++) {
     const bx = L.cols.cards + i * (L.boardW + L.boardGap);
     if (board[i]) {

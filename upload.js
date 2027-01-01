@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.8.0',
-  desc: '新增起手牌热力表：169 种翻前起手牌五档分档与静态教学页',
+  version: '0.8.2',
+  desc: 'SNG 起始 10/20（100BB）并保持每级 ×2 倍数涨盲 + 盲位标记不遮底牌；含日志展开/结算角标/复盘决策体检',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

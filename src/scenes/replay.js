@@ -10,6 +10,7 @@ const theme = require('../runtime/theme');
 const W = require('../ui/widgets');
 const P = require('../../logic/core/poker-core.js');
 const replayStore = require('../../logic/utils/replay-store');
+const reviewCheck = require('../../logic/utils/review-check');
 const { auth } = require('../../logic/utils/auth');
 
 const C = theme.color;
@@ -32,6 +33,9 @@ class ReplayScene extends Scene {
     this.loading = true;
     this.tab = 'all';        // 街次过滤
     this.godView = false;    // 亮牌视角（只亮摊牌过的座位，见 draw）
+    this.showCheck = false;  // 决策体检（替换事件流区域，二者不叠加）
+    this._checkCache = null; // decisionCheck 结果缓存（蒙特卡洛不能每帧重算）
+    this._checkKey = '';
     // 复盘页也可能从好友房分享链接进来（params.room），转发分享时透传房号。
     // 放在 record 早退之前：高光单条记录直接进场景时也要带 room。
     this.room = this.params.room || '';
@@ -108,6 +112,46 @@ class ReplayScene extends Scene {
     return { events: out, boardByStreet, potByStreet };
   }
 
+  /**
+   * 决策体检结果：按 选中记录 + 手数/日期 缓存，切页签/亮牌/重绘都复用同一份。
+   * 每条街 600 次蒙特卡洛模拟，每帧算会明显掉帧，必须只在记录变化时算一次。
+   */
+  _reviewCheck(rec) {
+    const key = this.selected + ':' + (rec && rec.handNo) + ':' + (rec && rec.date);
+    if (this._checkKey !== key || !this._checkCache) {
+      this._checkKey = key;
+      try { this._checkCache = reviewCheck.decisionCheck(rec); }
+      catch (e) { this._checkCache = { rows: [], reason: '体检计算失败' }; }
+    }
+    return this._checkCache;
+  }
+
+  /** 决策体检面板：与事件流共用右侧下半区，避免挤占已有信息层级 */
+  _drawCheck(g, rec) {
+    const check = this._reviewCheck(rec);
+    W.text(g, '决策体检 · 当时胜率与所需赔率', 276, 208,
+      { size: theme.font.xs, weight: '600', color: C.gold });
+    if (!check.rows.length) {
+      W.text(g, check.reason || '本手没有可体检的决策', 276, 240,
+        { size: theme.font.sm, color: C.dim });
+      return;
+    }
+    const toneColor = { strong: C.green, draw: C.blue, weak: C.red, neutral: C.muted };
+    check.rows.forEach((r, i) => {
+      const ry = 228 + i * 42;
+      W.panel(g, 270, ry, 618, 38, { radius: 6, fill: C.bg, stroke: C.panelBorder });
+      // 两行布局：第一行街次/动作 + 与推荐的差距；第二行胜率赔率 + 一句牌理。
+      // 牌理放在右半区而不是第三行，避免 4 行 × 3 行文字挤到相邻面板边框。
+      W.text(g, `${r.streetCn} · ${r.actionCn}${r.amount ? ' ' + r.amount : ''}`, 280, ry + 11,
+        { size: theme.font.xs, weight: '600', color: C.gold });
+      W.text(g, r.verdict.text, 878, ry + 11,
+        { size: 9, color: toneColor[r.verdict.cls] || C.muted, align: 'right' });
+      W.text(g, `胜率 ${r.equityPct} · 所需赔率 ${r.potOdds} · 推荐 ${r.recommended}`,
+        280, ry + 28, { size: 9, color: C.muted, maxWidth: 270 });
+      W.text(g, r.tip, 566, ry + 28, { size: 9, color: C.dim, maxWidth: 312 });
+    });
+  }
+
   draw(g) {
     const hit = this.router._manager.input;
     W.beginFrame(hit);
@@ -182,7 +226,21 @@ class ReplayScene extends Scene {
       size: theme.font.xs, color: godOn ? C.green : C.muted, align: 'center'
     });
     hit.addHit(616, 158, 96, 20, () => { this.godView = !this.godView; }, { tag: 'replay:god' });
+    const checkOn = this.showCheck;
+    W.panel(g, 720, 158, 96, 20, {
+      radius: 5, fill: checkOn ? C.panelLight : C.bg, stroke: checkOn ? C.blue : C.panelBorder
+    });
+    W.text(g, '决策体检', 768, 168, {
+      size: theme.font.xs, color: checkOn ? C.blue : C.muted, align: 'center'
+    });
+    hit.addHit(720, 158, 96, 20, () => { this.showCheck = !this.showCheck; }, { tag: 'replay:check' });
     W.divider(g, 276, 184, 612);
+
+    // 决策体检与逐街事件流共用右侧下半区：同一时刻只看一种，不叠加不遮挡。
+    if (this.showCheck) {
+      this._drawCheck(g, rec);
+      return;
+    }
 
     // 亮牌视角：只显示「摊牌过的座位」（result.evals 的 key）的底牌。
     // 复盘记录本身只存我的底牌——别人没摊牌就没有底牌数据，这里不编造，

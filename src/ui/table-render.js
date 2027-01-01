@@ -10,7 +10,7 @@ const theme = require('../runtime/theme');
 const W = require('./widgets');
 const P = require('../../logic/core/poker-core.js');
 const tableFormat = require('../../logic/utils/table-format');
-const { C, CX, CY, SEAT, BOARD, RAISE_PANEL, seatBoxes, seatPositions, feltBand,
+const { C, CX, CY, SEAT, BOARD, RAISE_PANEL, BLIND_TAG_R, blindTagRect, seatBoxes, seatPositions, feltBand,
   actionPillRect, feltGradient, levelName, fitText } = require('./table-layout');
 const { renderHandSettlement, renderSettlement, handSettlementLayout, fmtHandNet } = require('./table-settlement');
 const { livePotLayers, tableSubtitle, actionTags, actionTagEntries, flashPhase, FLASH_MS,
@@ -71,7 +71,7 @@ function renderTable(g, input, scene) {
   } else {
     renderGame(g, hit, scene);
   }
-  renderLog(g, scene);
+  renderLog(g, scene, hit);
   // 单手结算单：每手结束弹出（画在日志之后盖住它，又在读数卡/教练详情之前
   // 让这两个弹层仍能在其上打开）。局级结算（phase==='result'）由 renderSettlement
   // 接管，两者条件互斥、不叠加。
@@ -200,23 +200,22 @@ function renderGame(g, hit, scene) {
       color: p.folded ? C.dim : C.gold, maxWidth: textW
     });
 
-    // 庄位/盲注标记：对手用右上角圆形按钮，我接在名字后面（面板右侧被牌占了）
+    // 庄位/盲注标记：两端统一用面板左下角的金色圆钮（blindTagRect）。
+    // 旧版我接在名字后面会压住第一张底牌，对手放右下角贴着筹码数字；
+    // 新锚点保证与底牌、头像、名字/筹码文字都不相交（见 table-layout.js 注释与单测）。
     let tag = '';
     if (game.dealerSeat === p.seat) tag = 'D';
     else if (game.sbSeat === p.seat) tag = 'SB';
     else if (game.bbSeat === p.seat) tag = 'BB';
-    if (tag && isMe) {
-      W.pill(g, tag, tx + Math.min(textW, nameWidth(g, p.name, theme.font.sm, textW)) + 6,
-        y + 10, { size: 9, h: 15, color: C.gold });
-    } else if (tag) {
-      // 对手的标记圆钮放右下角：右上角被悬浮的底牌占着
+    if (tag) {
+      const t = blindTagRect(pos, isMe);
       g.save();
       g.beginPath();
-      g.arc(x + w - 12, y + h - 12, 9, 0, Math.PI * 2);
+      g.arc(t.cx, t.cy, t.r, 0, Math.PI * 2);
       g.fillStyle = C.gold;
       g.fill();
       g.restore();
-      W.text(g, tag, x + w - 12, y + h - 12, {
+      W.text(g, tag, t.cx, t.cy, {
         size: tag.length > 1 ? 8 : 10, weight: '700', color: '#1b1408', align: 'center'
       });
     }
@@ -581,7 +580,7 @@ function renderWaiting(g, hit, scene) {
     }
   } else {
     W.text(g, scene.sngMode
-      ? '固定 2000 筹码 · ' + tableFormat.fmtMinutes(scene.blindSec || 180) + '涨盲 · 最后存活夺冠'
+      ? '固定 2000 筹码 · 起始 10/20（100BB） · ' + tableFormat.fmtMinutes(scene.blindSec || 180) + '涨盲'
       : `难度：${levelName(scene.level)} · 买入 1000 · 盲注 10/20`,
       CX, y + 54, { size: theme.font.sm, color: C.muted, align: 'center' });
   }
@@ -663,5 +662,5 @@ module.exports = {
   renderTable, seatPositions, seatBoxes, levelName, livePotLayers,
   actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
   oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout,
-  handSettlementLayout, fmtHandNet, fitText
+  handSettlementLayout, fmtHandNet, fitText, blindTagRect, BLIND_TAG_R
 };

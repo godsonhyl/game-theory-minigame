@@ -91,6 +91,29 @@ function actionPillRect(pos, isMe, lw) {
   return { x: cx2, y: pos.y - h / 2 - ph + 8, w: lw, h: ph };
 }
 
+/**
+ * 庄位/盲注标记圆钮（D / SB / BB）的统一锚点。
+ * 旧版我的标记用 W.pill 接在名字后面，会直接压在面板右侧第一张底牌上；
+ * 对手标记放面板右下角又贴着筹码数字。现在两端统一放「面板左下角」：
+ *   - 对手：头像下方、名字/筹码文字（x+32 起）左侧，且远离悬浮底牌（面板上方）
+ *   - 我：头像下方、名字/筹码文字（x+46 起）左侧，远离面板内右侧两张底牌（x+98 起）
+ * 抽成纯函数供渲染与几何断言共用；改尺寸必须同步 tests 的 blindTagRect 断言。
+ */
+const BLIND_TAG_R = 9;
+function blindTagRect(pos, isMe) {
+  const w = isMe ? SEAT.meW : SEAT.oppW;
+  const h = isMe ? SEAT.meH : SEAT.oppH;
+  const x = pos.x - w / 2, y = pos.y - h / 2;
+  const cx = x + (isMe ? 24 : 13);
+  // 与头像下沿留 1~2px 间隙（浮点座位锚点下，紧贴会被判成 1e-14 级相交）
+  const cy = y + h - (isMe ? 10 : 9);
+  return {
+    x: cx - BLIND_TAG_R, y: cy - BLIND_TAG_R,
+    w: BLIND_TAG_R * 2, h: BLIND_TAG_R * 2,
+    cx, cy, r: BLIND_TAG_R
+  };
+}
+
 /** 加注面板外框（渲染与测试共用）：压在底池/公共牌之下、行动栏之上。 */
 const RAISE_PANEL = { w: 420, h: 117, y: 259 };
 
@@ -165,6 +188,8 @@ module.exports = {
   BOARD,
   FELT,
   RAISE_PANEL,
+  BLIND_TAG_R,
+  blindTagRect,
   seatBoxes,
   seatPositions,
   feltBand,

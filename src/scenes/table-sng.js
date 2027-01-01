@@ -9,6 +9,7 @@ const progressStore = require('../../logic/utils/progress-store');
 const highlights = require('../../logic/utils/highlights');
 const highlightStore = require('../../logic/utils/highlight-store');
 const sngStore = require('../../logic/utils/sng-store');
+const { SNG_BLIND_CAP_BB, sngBlindBb } = require('./table-constants');
 
 function install(TableScene) {
   Object.assign(TableScene.prototype, {
@@ -32,6 +33,14 @@ function install(TableScene) {
     if (Number(restore.sngNextPlace) > 0) this.sngNextPlace = Number(restore.sngNextPlace);
     const lv = Number(restore.sngBlindLevel);
     if (lv > 0) this.sngBlindLevel = lv;
+    // startGame 在 _applyRestoreSng 之前跑，会把盲注复位到 level 0（10/20）。
+    // 这里按恢复出的 blindLevel 重新装回盲注额（含引擎 sb/bb），否则「继续」进桌后
+    // 盲注退回起始级、下一次涨盲却按 level+1 跳级，与存档分叉。
+    if (this.sngMode) {
+      this.bb = sngBlindBb(this.sngBlindLevel);
+      this.sb = Math.round(this.bb / 2);
+      if (this.game) { this.game.sb = this.sb; this.game.bb = this.bb; }
+    }
     if (this.sngPlaces[0] != null) this.sngPlacement = this.sngPlaces[0];
     const leftMs = Math.max(0, Number(restore.sngBlindLeftMs) || 0);
     if (this.blindSec > 0) {
@@ -126,15 +135,13 @@ function install(TableScene) {
     this._onMatchEnd();
   },
   /**
-   * SNG 涨盲封顶：与旧 CLAUDE.md 的 bbCapOf = max(初始bb, min(初始bb×16, buyIn/2)) 对齐。
-   * 初始大盲 30、买入 2000：min(30×16=480, 2000/2=1000)=480，max(30, 480)=480。
-   * 到顶后盲注不再翻倍，SB/BB 维持 240/480，避免筹码量级失控（无限涨盲会让单手
-   * 盲注超过全桌筹码，破坏淘汰赛的渐进结构）。
+   * SNG 涨盲封顶：直接取级别表末级大盲（320）。
+   * 旧口径 = max(初始bb, min(初始bb×16, buyIn/2))，起点 15/30 时封顶 480；
+   * 0.8.2 起始改 10/20（100BB）、保持每级 ×2 翻倍，5 级到 160/320，
+   * 封顶由 SNG_BLIND_CAP_BB 单一来源给出，避免「级别表」与「封顶公式」两套口径打架。
    */
   sngBlindCap() {
-    const startBb = 30;
-    const mult = 16;
-    return Math.max(startBb, Math.min(startBb * mult, this.buyIn / 2));
+    return SNG_BLIND_CAP_BB;
   },
   /**
    * SNG 名次兜底补齐：极端收尾路径（startHand 失败 / 站起致开局人数不足等）下

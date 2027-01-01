@@ -70,10 +70,11 @@ const { SceneManager } = require('../src/runtime/scene');
 const {
   seatPositions, seatBoxes, actionTags, actionTagEntries, flashPhase, FLASH_MS, SEAT, BOARD,
   oppCardLayout, actionPillRect, feltBand, RAISE_PANEL, waitSplitMyRow, raiseAmountLayout,
-  handSettlementLayout, fmtHandNet, fitText
+  handSettlementLayout, fmtHandNet, fitText, blindTagRect, BLIND_TAG_R
 } = require('../src/ui/table-render');
 const { HomeScene } = require('../src/scenes/home');
 const { TableScene } = require('../src/scenes/table');
+const { SNG_BLIND_LEVELS, SNG_BLIND_CAP_BB, SNG_BLIND_BASE_BB, SNG_BLIND_FACTOR, SNG_BLIND_MAX_LEVEL } = require('../src/scenes/table-constants');
 const { ProfileScene } = require('../src/scenes/profile');
 const { ReplayScene } = require('../src/scenes/replay');
 const { PuzzleScene } = require('../src/scenes/puzzle');
@@ -113,6 +114,45 @@ for (let n = 2; n <= 9; n++) {
 }
 ok(SEAT.oppCardH - SEAT.cardTuck > 0, '对手底牌在面板上方露出可见高度');
 ok(BOARD.w / BOARD.h > 0.6 && BOARD.w >= 50, '公共牌尺寸足够读牌（' + BOARD.w + '×' + BOARD.h + '）');
+
+/* ---------- 1b) D/SB/BB 圆钮不遮挡底牌（0.8.2 修复） ---------- */
+{
+  const intersect = (a, b) => !(a.x + a.w <= b.x || b.x + b.w <= a.x ||
+    a.y + a.h <= b.y || b.y + b.h <= a.y);
+  let bad = '';
+  for (let n = 2; n <= 9; n++) {
+    seatPositions(n).forEach((pos, seat) => {
+      const isMe = seat === 0;
+      const w = isMe ? SEAT.meW : SEAT.oppW;
+      const h = isMe ? SEAT.meH : SEAT.oppH;
+      const x = pos.x - w / 2, y = pos.y - h / 2;
+      const t = blindTagRect(pos, isMe);
+      const panel = { x, y, w, h };
+      const cards = isMe
+        ? { x: x + w - 2 * SEAT.meCardW - 4 - 10, y: y + Math.round((h - SEAT.meCardH) / 2),
+            w: 2 * SEAT.meCardW + 4, h: SEAT.meCardH }
+        : { x: pos.x - SEAT.oppCardW - 1, y: y - (SEAT.oppCardH - SEAT.cardTuck),
+            w: 2 * SEAT.oppCardW + 3, h: SEAT.oppCardH };
+      const avatar = isMe
+        ? { x: x + 24 - 15, y: y + 22 - 15, w: 30, h: 30 }
+        : { x: x + 16 - 11, y: y + 16 - 11, w: 22, h: 22 };
+      const textW = w - (isMe ? 46 : 32) - (isMe ? SEAT.meCardW * 2 + 14 : 8);
+      const text = { x: x + (isMe ? 46 : 32), y: y + 8, w: textW, h: h - 12 };
+      if (intersect(t, cards)) bad += `${n}人桌座位${seat}圆钮压底牌 `;
+      if (intersect(t, avatar)) bad += `${n}人桌座位${seat}圆钮压头像 `;
+      if (intersect(t, text)) bad += `${n}人桌座位${seat}圆钮压名字/筹码 `;
+      if (t.x < panel.x || t.y < panel.y || t.x + t.w > panel.x + panel.w || t.y + t.h > panel.y + panel.h)
+        bad += `${n}人桌座位${seat}圆钮出面板 `;
+    });
+  }
+  ok(!bad, '2~9 人桌 D/SB/BB 圆钮不压底牌/头像/名字筹码且都在面板内' + (bad ? '（' + bad.trim() + '）' : ''));
+  const meTag = blindTagRect(seatPositions(6)[0], true);
+  const meCards = { x: 463 - SEAT.meW / 2 + SEAT.meW - 2 * SEAT.meCardW - 4 - 10,
+    y: 340 - SEAT.meH / 2 + Math.round((SEAT.meH - SEAT.meCardH) / 2),
+    w: 2 * SEAT.meCardW + 4, h: SEAT.meCardH };
+  ok(!intersect(meTag, meCards) && BLIND_TAG_R === 9 && meTag.r === 9,
+    '我的盲注标记与两张底牌彻底分离（旧 pill 压第一张牌的缺陷已修）');
+}
 
 /* ---------- 2b) 动作标签从引擎日志反推（房主端与镜像端共用同一来源） ---------- */
 const gTag = P.createGame({
@@ -280,12 +320,15 @@ ok(settings.get().sound === false, '音效开关写入 sound 键');
 ok(settings.get().soundOn === undefined, '不再写入无效的 soundOn 键');
 settings.set({ sound: true });
 
-// 7.5 SNG 涨盲：大盲翻倍、小盲取半，不再一次性跳 16 倍
+// 7.5 SNG 涨盲：按倍数 ×2 涨一级（10/20 → 20/40），小盲取半
 const sng = mgr.push(TableScene, { mode: 'sng' });
+ok(sng.sb === 10 && sng.bb === 20, 'SNG startGame 前起始 10/20');
 sng.startGame();
+ok(sng.sb === 10 && sng.bb === 20 && sng.game.bb === 20,
+  'SNG startGame 复位后仍是 10/20（不被旧 15/30 覆盖）');
 sng.sngBlindAt = Date.now() - 181 * 1000;
 sng.update(0.016);
-ok(sng.bb === 60 && sng.sb === 30, 'SNG 首级涨盲 30/60（原实现会跳到 30/480）');
+ok(sng.bb === 40 && sng.sb === 20, 'SNG 首级涨盲 20/40（每级 ×2 翻倍）');
 
 // 7.6 边池分层（渲染层实时推导）
 const layers = livePotLayers({ players: [{ committed: 0, bet: 100 }, { committed: 0, bet: 100 }, { committed: 0, bet: 40 }] });
@@ -1094,16 +1137,29 @@ pollT._pollFriend().then(async () => {
   const cashParams = hp2._roomParams({ room_no: '2', max_players: 6 }, false);
   ok(cashParams.sng === false && cashParams.host === false, '无赛制字段的旧房间按普通玩法');
 
-  // 20.3 涨盲：按 blindSec 翻倍（BB 翻倍、SB 取一半），普通玩法/镜像端不涨
+  // 20.3 涨盲：按 SNG_BLIND_LEVELS 每级 ×2 翻倍，普通玩法/镜像端不涨
   const sngT = mgr.push(TableScene, { mode: 'ai', quick: true, max: 4 });
   sngT.sngMode = true;
   sngT.blindSec = 60;
-  sngT.sb = 15; sngT.bb = 30;
-  sngT.game.sb = 15; sngT.game.bb = 30;
+  sngT.sb = 10; sngT.bb = 20;
+  sngT.game.sb = 10; sngT.game.bb = 20;
   sngT.sngBlindAt = Date.now() - 61000;
   sngT.update(0.016);
-  ok(sngT.bb === 60 && sngT.sb === 30 && sngT.game.bb === 60,
-    'SNG 到点涨盲：30/15 → 60/30（引擎同源）');
+  ok(sngT.bb === 40 && sngT.sb === 20 && sngT.game.bb === 40 && sngT.sngBlindLevel === 1,
+    'SNG 到点涨一级：10/20 → 20/40（引擎同源，按倍数翻倍）');
+  sngT.sngBlindAt = Date.now() - 61000;
+  sngT.update(0.016);
+  ok(sngT.bb === 80 && sngT.sb === 40 && sngT.sngBlindLevel === 2,
+    'SNG 再涨一级：20/40 → 40/80（每级 ×2）');
+  ok(sngT.sngBlindCap() === 320 && SNG_BLIND_LEVELS.length === 5
+    && SNG_BLIND_BASE_BB === 20 && SNG_BLIND_FACTOR === 2 && SNG_BLIND_MAX_LEVEL === 4
+    && SNG_BLIND_LEVELS[0] === 20 && SNG_BLIND_LEVELS[4] === 320
+    && SNG_BLIND_LEVELS.join(',') === '20,40,80,160,320',
+    '级别表 5 级：20→320（每级 ×2），封顶取末级');
+  // 连涨到顶后不再涨
+  for (let i = 0; i < 10; i++) { sngT.sngBlindAt = Date.now() - 61000; sngT.update(0.016); }
+  ok(sngT.bb === 320 && sngT.sb === 160 && sngT.sngBlindCapped === true,
+    'SNG 到 160/320 封顶并置 sngBlindCapped');
   const bbAfter = sngT.bb;
   sngT.blindSec = 0;                     // 普通玩法：即使 sngMode 为 false 也不涨
   sngT.sngBlindAt = Date.now() - 61000;
@@ -1116,6 +1172,17 @@ pollT._pollFriend().then(async () => {
   ok(sngT.bb === bbAfter, '好友端镜像不自行涨盲（等房主广播盲注级）');
   sngT.remoteMode = false;
   ok(SEAT.oppCardW > 0 && typeof sngT.sngMode === 'boolean', '牌桌 SNG 状态位可用');
+  // 20.3.1 SNG 起始 10/20 = 100BB（2000 买入），旧存档 15/30 按级别表归一
+  const sngStart = mgr.push(TableScene, { mode: 'sng' });
+  ok(sngStart.buyIn === 2000 && sngStart.sb === 10 && sngStart.bb === 20
+    && sngStart.buyIn / sngStart.bb === 100,
+    'SNG 2000 买入起始 10/20 = 100BB');
+  const sngRestore = mgr.push(TableScene, {
+    mode: 'sng', restore: { mode: 'sng', buyIn: 2000, sb: 15, bb: 30, sngBlindLevel: 1,
+      blindSec: 180, players: [{ seat: 0, name: '我', stack: 2000 }], handNo: 5 }
+  });
+  ok(sngRestore.bb === 40 && sngRestore.sb === 20 && sngRestore.sngBlindLevel === 1,
+    'SNG 存档按 sngBlindLevel 从级别表推导盲注（旧 15/30 归一为 20/40，不产生分叉）');
 
   /* ---------- 21) 我的房间分页 + 昵称读取清理超时定时器 ---------- */
   const pageHome = mgr.reLaunch(HomeScene);
@@ -1457,14 +1524,14 @@ pollT._pollFriend().then(async () => {
     const t29 = mgr.push(TableScene, { mode: 'sng' });
     t29.startGame();                       // phase 进 playing，涨盲分支才会跑
     t29.sngMode = true; t29.blindSec = 60; t29.remoteMode = false;
-    t29.bb = 480; t29.sb = 240; t29.sngBlindCapped = false;
-    t29.game.sb = 240; t29.game.bb = 480;
+    t29.bb = 320; t29.sb = 160; t29.sngBlindCapped = false;
+    t29.game.sb = 160; t29.game.bb = 320;
     t29.sngBlindAt = Date.now() - 61000;
     let toastCnt = 0;
     const realToast = t29.router.toast;
     t29.router.toast = () => { toastCnt++; };
     t29.update(0.016);
-    ok(t29.bb === 480 && t29.sb === 240, 'SNG 涨盲封顶：bb=480 时不再翻倍（' + t29.bb + '）');
+    ok(t29.bb === 320 && t29.sb === 160, 'SNG 涨盲封顶：bb=320 时不再翻倍（' + t29.bb + '）');
     ok(t29.sngBlindCapped === true, 'SNG 涨盲封顶：置 sngBlindCapped=true');
     // 再次到点：不重复 toast（capped 后整段不触发）
     t29.sngBlindAt = Date.now() - 61000;
@@ -1504,7 +1571,7 @@ pollT._pollFriend().then(async () => {
     t31.sngBlindLevel = 3;
     t31.sngPlaces = { 1: 9 };
     t31.sngNextPlace = 8;
-    t31.bb = 240; t31.sb = 120; t31.game.bb = 240; t31.game.sb = 120;
+    t31.bb = 80; t31.sb = 40; t31.game.bb = 80; t31.game.sb = 40;
     t31.buyTotal = 2000;
     t31._saveProgress();
     const rec31 = progressStore.load();
@@ -1518,7 +1585,8 @@ pollT._pollFriend().then(async () => {
     const t31b = mgr.push(TableScene, { mode: 'sng', restore: rec31 });
     ok(t31b.sngBlindLevel === 3, '恢复 SNG 存档：sngBlindLevel 续上');
     ok(t31b.sngPlaces[1] === 9 && t31b.sngNextPlace === 8, '恢复 SNG 存档：sngPlaces / sngNextPlace 续上（不被 startGame 重置）');
-    ok(t31b.bb === 240 && t31b.sb === 120, '恢复 SNG 存档：bb/sb 续上');
+    ok(t31b.bb === 160 && t31b.sb === 80 && t31b.game.bb === 160,
+      '恢复 SNG 存档：bb/sb 按 level 3 从级别表续上（80/160）');
     ok(t31b.buyTotal === 2000, '恢复 SNG 存档：buyTotal 续上');
     // 已淘汰座位在恢复后不重复记名次：sngPlaces[1]=9 已存在，_startHand 内 _sngDetectEliminations 跳过
     const placesBefore = Object.assign({}, t31b.sngPlaces);
@@ -1532,7 +1600,7 @@ pollT._pollFriend().then(async () => {
   {
     const rec32 = {
       mode: 'sng', level: 'advanced', max: 9, seatCount: 9, buyIn: 2000,
-      sb: 120, bb: 240, buyTotal: 2000, blindSec: 180,
+      sb: 40, bb: 80, buyTotal: 2000, blindSec: 180,
       sngBlindLevel: 3, sngPlaces: { 1: 9, 2: 8, 4: 7 }, sngNextPlace: 6, sngBlindLeftMs: 60000,
       handNo: 9,
       players: [
@@ -1555,7 +1623,8 @@ pollT._pollFriend().then(async () => {
     finally { mgr.router.toast = realToast32; }
     ok(t32 && t32.sngPlaces[1] === 9 && t32.sngPlaces[2] === 8 && t32.sngPlaces[4] === 7 && t32.sngNextPlace === 6,
       'SNG 恢复：多座位名次表装回存档真值（不被 startGame 重置覆盖）');
-    ok(t32.sngBlindLevel === 3 && t32.bb === 240 && t32.sb === 120, 'SNG 恢复：盲注级/盲注额续上');
+    ok(t32.sngBlindLevel === 3 && t32.bb === 160 && t32.sb === 80 && t32.game.bb === 160,
+      'SNG 恢复：盲注级/盲注额续上（按 level 3 归一为 80/160，不被 startGame 打回 10/20）');
     ok(!toasts32.some(x => x.indexOf('被淘汰') >= 0),
       'SNG 恢复：startGame 期间的淘汰记账静默，不弹「被淘汰」toast');
     ok(t32.phase === 'playing' && t32._restoringSng === false,
@@ -1789,6 +1858,8 @@ pollT._pollFriend().then(async () => {
       '本地结算单：「下一手」命中区与 handSettlementLayout 按钮位一致');
     ok(tx.indexOf('第 1 手结算') >= 0 && tx.indexOf('共 4 人 · 底池 80') >= 0,
       '本地结算单：标题含手号与底池/人数');
+    ok(tx.some(t => t.indexOf('金框 = 最佳五张') >= 0 && t.indexOf('两对') >= 0),
+      '本地结算单：教学角标解释金框与最大成手（静态牌理，不给实时建议）');
     ok(tx.indexOf('玩家（我）') >= 0 && tx.indexOf('苏晴') >= 0 && tx.indexOf('陈默') >= 0
       && tx.indexOf('赵岩') >= 0, '本地结算单：逐位玩家列出且我标「（我）」');
     ok(tx.indexOf('+60') >= 0 && tx.filter(t => t === '-20').length === 3,
@@ -2644,6 +2715,120 @@ pollT._pollFriend().then(async () => {
     ok(packSrc.indexOf('src/scenes/hand-chart.js') >= 0
       && packSrc.indexOf('logic/utils/hand-chart.js') >= 0,
       'pack.js required 清单包含起手牌表场景与纯逻辑模块');
+  }
+
+  /* ---------- 29) 日志面板展开 / 结算单教学角标 / 复盘决策体检 ---------- */
+  {
+    const logMod = require('../src/ui/table-log');
+    const rc = require('../logic/utils/review-check');
+
+    // 29.1 日志面板折叠 ↔ 展开
+    const logLines = [];
+    for (let i = 0; i < 8; i++) logLines.push({ text: `座位${i % 3} 甲 加注 至 ${100 + i * 10}`, t: i });
+    const fakeScene = { game: { log: logLines }, logExpanded: false };
+    const captured = [];
+    const fakeHit = { addHit: (x, y, w, h, fn, o) => captured.push({ x, y, w, h, fn, o }) };
+    const texts = [];
+    ctxStub.fillText = s => texts.push(String(s));
+    try { logMod.renderLog(ctxStub, fakeScene, fakeHit); } finally { delete ctxStub.fillText; }
+    const toggle = captured.filter(h => h.o && h.o.tag === 'log:toggle')[0];
+    ok(!!toggle, '日志面板注册 log:toggle 展开命中区');
+    ok(texts.indexOf('牌局动态') >= 0 && texts.indexOf('展开') >= 0, '折叠态显示标题与「展开」按钮');
+    const collapsed = texts.filter(t => t.indexOf('· 座位') >= 0);
+    ok(collapsed.length > 0 && collapsed.length <= logMod.LOG_COLLAPSE_ROWS,
+      '折叠态最多 3 行日志（实际 ' + collapsed.length + '）');
+    toggle.fn();
+    ok(fakeScene.logExpanded === true, '点击展开按钮切换 logExpanded');
+    texts.length = 0; captured.length = 0;
+    ctxStub.fillText = s => texts.push(String(s));
+    try { logMod.renderLog(ctxStub, fakeScene, fakeHit); } finally { delete ctxStub.fillText; }
+    const expanded = texts.filter(t => t.indexOf('· 座位') >= 0);
+    ok(expanded.length > collapsed.length && expanded.length <= logMod.LOG_MAX_ROWS,
+      '展开态显示更多历史行且不超 12 行（' + collapsed.length + '→' + expanded.length + '）');
+    ok(texts.indexOf('收起') >= 0 && texts.some(t => t.indexOf('牌局动态 · 最近') >= 0),
+      '展开态标题带条数与「收起」按钮');
+    captured.filter(h => h.o && h.o.tag === 'log:toggle')[0].fn();
+    ok(fakeScene.logExpanded === false, '点「收起」恢复折叠');
+
+    // 29.2 结算单教学角标（纯函数）
+    ok(rc.settlementTip({ rows: [{ isWinner: true, handName: '两对', best: ['a', 'b', 'c', 'd', 'e'] }] })
+      .indexOf('金框 = 最佳五张') >= 0, '摊牌局角标：解释最佳五张金框与最大成手');
+    ok(rc.settlementTip({ rows: [{ isWinner: true, handName: '', best: null }] })
+      .indexOf('无人摊牌') >= 0, '弃牌结束局角标：说明靠下注压力取胜');
+    ok(rc.settlementTip({ rows: [] }).indexOf('无人获胜') >= 0, '无赢家时角标兜底');
+
+    // 29.3 决策体检（真实口径事件流夹具）
+    const checkRec = {
+      handNo: 7, mode: 'ai', mySeat: 0, date: 1700000000000, sb: 10, bb: 20,
+      players: [{ seat: 0, name: '我' }, { seat: 1, name: 'AI' }],
+      board: [0, 4, 8, 12, 16], myHole: [48, 44],
+      events: [
+        { type: 'hand_start', sb: 1, bb: 0 },
+        { type: 'action', street: 'preflop', seat: 1, action: 'blind', amount: 10 },
+        { type: 'action', street: 'preflop', seat: 0, action: 'blind', amount: 20 },
+        { type: 'action', street: 'preflop', seat: 0, action: 'call', amount: 20 },
+        { type: 'deal', street: 'flop', cards: [0, 4, 8] },
+        { type: 'action', street: 'flop', seat: 0, action: 'bet', amount: 60 },
+        { type: 'action', street: 'flop', seat: 1, action: 'call', amount: 60 },
+        { type: 'deal', street: 'turn', cards: [12] },
+        { type: 'action', street: 'turn', seat: 0, action: 'check', amount: 0 },
+        { type: 'deal', street: 'river', cards: [16] },
+        { type: 'action', street: 'river', seat: 0, action: 'bet', amount: 120 }
+      ]
+    };
+    const chk = rc.decisionCheck(checkRec, { iters: 120 });
+    ok(chk.rows.length === 4, '决策体检：四条街各取我第一个实质动作（' + chk.rows.length + ' 行）');
+    ok(chk.rows.map(r => r.street).join(',') === 'preflop,flop,turn,river', '体检行按街序排列');
+    ok(chk.rows.every(r => /%$/.test(r.equityPct) && (/%$/.test(r.potOdds) || r.potOdds === '—')
+      && r.equity >= 0 && r.equity <= 1 && r.tip.length > 4 && r.recommended && r.verdict.text),
+      '每行含胜率/所需赔率/牌理/推荐方向/与实际动作的差距');
+    ok(chk.rows[0].toCall === 20 && chk.rows[0].pot >= 30 && chk.rows[1].toCall === 0,
+      '跟注才算所需赔率，主动下注不算跟注额（底池含补录盲注）');
+    ok(chk.rows[0].potOdds.indexOf('%') > 0 && chk.rows[1].potOdds === '—'
+      && chk.rows[3].potOdds === '—',
+      '主动下注/加注显示「—」而不是 0.0%（避免误读成免费跟注）');
+    ok(chk.rows[0].board.length === 0 && chk.rows[1].board.length === 3 && chk.rows[3].board.length === 5,
+      '每街胜率用当时已发出的公共牌（0/3/4/5 张）');
+    const chk2 = rc.decisionCheck(checkRec, { iters: 120 });
+    ok(chk2.rows.map(r => r.equityPct).join(',') === chk.rows.map(r => r.equityPct).join(','),
+      '固定 seed：同一局重复体检胜率稳定可复现');
+    const empty = rc.decisionCheck({ mySeat: 0, myHole: [] });
+    ok(empty.rows.length === 0 && empty.reason.length > 0, '无底牌时体检返回空并给原因');
+    ok(rc.recommend(0.8, 0.2, 0, false).indexOf('加注') >= 0
+      && rc.recommend(0.1, 0.4, 0, false) === '弃牌', '推荐方向与引擎 advise 同口径');
+    ok(rc.verdictOf('fold', '弃牌').text.indexOf('一致') >= 0
+      && rc.verdictOf('raise', '弃牌').text.indexOf('激进') >= 0,
+      '实际动作与推荐方向的差距文案');
+
+    // 29.4 复盘场景接线与缓存
+    const rep3 = mgr.push(ReplayScene, { record: checkRec });
+    mgr.step(0.016);
+    ok(rep3.showCheck === false, '复盘默认仍看逐街事件流');
+    const checkHit = input.hits.filter(h => h.tag === 'replay:check')[0];
+    ok(!!checkHit, '复盘页注册「决策体检」开关');
+    checkHit.onClick();
+    mgr.step(0.016);
+    ok(rep3.showCheck === true, '点击开关进入决策体检');
+    const repTexts = [];
+    ctxStub.fillText = s => repTexts.push(String(s));
+    try { mgr.step(0.016); } finally { delete ctxStub.fillText; }
+    ok(repTexts.some(t => t.indexOf('决策体检 · 当时胜率与所需赔率') >= 0)
+      && repTexts.some(t => t.indexOf('胜率 ') >= 0 && t.indexOf('所需赔率') >= 0),
+      '体检面板渲染标题与胜率/赔率行');
+    ok(repTexts.some(t => t.indexOf('推荐') >= 0)
+      && repTexts.some(t => t.indexOf('与推荐方向一致') >= 0 || t.indexOf('比推荐更') >= 0),
+      '体检面板显示推荐方向与实际动作差距');
+    const cached = rep3._checkCache;
+    rep3.tab = 'flop'; mgr.step(0.016);
+    ok(rep3._checkCache === cached && cached.rows.length === 4,
+      '切页签/重绘复用体检缓存（不每帧重算蒙特卡洛）');
+    input.hits.filter(h => h.tag === 'replay:check')[0].onClick();
+    mgr.step(0.016);
+    ok(rep3.showCheck === false, '再点一次回到事件流');
+
+    const packSrc29 = require('fs').readFileSync(require('path').join(__dirname, '..', 'pack.js'), 'utf8');
+    ok(packSrc29.indexOf('logic/utils/review-check.js') >= 0,
+      'pack.js required 清单包含 review-check.js');
   }
 
   report();

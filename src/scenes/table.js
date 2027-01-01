@@ -24,7 +24,7 @@ const opponentSignal = require('../../logic/utils/opponent-signal');
 const progressStore = require('../../logic/utils/progress-store');
 const highlights = require('../../logic/utils/highlights');
 const highlightStore = require('../../logic/utils/highlight-store');
-const { BOT_NAMES, TICK_MAX, SNG_BLIND_SEC, HAND_END_DELAY_MS } = require('./table-constants');
+const { BOT_NAMES, TICK_MAX, SNG_BLIND_SEC, HAND_END_DELAY_MS, sngBlindBb } = require('./table-constants');
 
 class TableScene extends Scene {
   onEnter(params) {
@@ -45,8 +45,11 @@ class TableScene extends Scene {
     this.roomEndAt = this.roomMinutes ? Date.now() + this.roomMinutes * 60000 : 0;
     this.quick = !!params.quick;
     this.buyIn = this.sngMode ? 2000 : 1000;
-    this.sb = this.sngMode ? 15 : 10;
-    this.bb = this.sngMode ? 30 : 20;
+    // 2000 买入的 SNG 起始 10/20 = 100BB（标准深筹码起步）；AI 桌沿用 10/20。
+    // 旧的 15/30 只有 ~67BB，一开局就逼着玩家进推牌区，与「概率与博弈」定位相悖。
+    // 从盲注级别表 level 0 推导，保证 onEnter / startGame / 存档恢复三处同源。
+    this.bb = sngBlindBb(0);
+    this.sb = Math.round(this.bb / 2);
     this.fourColor = settings.get().fourColor !== false;
     this.animation = settings.get().animation !== false;
     this.remoteMode = false;
@@ -232,8 +235,15 @@ class TableScene extends Scene {
   _restoreBaseFields(restore) {
     if (!restore) return;
     this.buyIn = Number(restore.buyIn) || this.buyIn;
-    this.sb = Number(restore.sb) || this.sb;
-    this.bb = Number(restore.bb) || this.bb;
+    if (this.sngMode) {
+      // SNG 盲注级一律从级别表按 sngBlindLevel 推导：旧存档的 15/30 起点已废弃，
+      // 直接照搬会让恢复后的牌桌与级别表分叉（下一级按倍数应跳 40 而非 30）。
+      this.bb = sngBlindBb(Number(restore.sngBlindLevel) || 0);
+      this.sb = Math.round(this.bb / 2);
+    } else {
+      this.sb = Number(restore.sb) || this.sb;
+      this.bb = Number(restore.bb) || this.bb;
+    }
     this.buyTotal = Number(restore.buyTotal) || this.buyIn;
     if (restore.blindSec != null) {
       // SNG 涨盲间隔按存档恢复（非 SNG 始终为 0）；下限 30 秒，与 onEnter 口径一致。
@@ -1009,8 +1019,11 @@ class TableScene extends Scene {
     this.sngBlindLevel = 0;
     this.sngBlindAt = Date.now();
     this.sngBlindCapped = false;
-    this.sb = this.sngMode ? 15 : 10;
-    this.bb = this.sngMode ? 30 : 20;
+    // 盲注复位与 onEnter / _restoreBaseFields 同源（level 0 = 10/20）；
+    // 旧实现这里还给 SNG 写 15/30，会把 100BB 起始重新打回 67BB，且首次涨盲
+    // 按级别表跳 20/40 造成 sb 15→20、bb 30→40 的分叉。
+    this.bb = sngBlindBb(0);
+    this.sb = Math.round(this.bb / 2);
     this.summary = null;
     this.nextHandAt = 0;
     this.buyTotal = this.buyIn;
@@ -1209,16 +1222,14 @@ class TableScene extends Scene {
       }
     }
 
-    // SNG 涨盲：每 blindSec 秒大盲翻倍，封顶 sngBlindCap()（=max(初始bb, min(初始bb×16, buyIn/2))），
-    // 小盲跟随大盲的一半。旧实现把 cap 直接赋给 bb（30 → 480，SB/BB 变成 1:16），
-    // 小盲只翻倍追不上，越到后期 SB 越接近 BB，2026-12-30 修正为等比递进；
-    // 2026-12-31 再加 sngBlindCapped 标记，到顶后只 toast 一次、不再每周期重复提示。
+    // SNG 涨盲：每 blindSec 秒按 SNG_BLIND_LEVELS 推进一级（每级 ×2 翻倍），
+    // 10/20 → 20/40 → 40/80 → 80/160 → 160/320 五级到顶；
+    // 末级封顶后只 toast 一次、不再每周期重复提示。
     // 好友房 SNG 由房主端跑这段（房主权威），盲注随快照广播给好友端。
     if (this.sngMode && !this.remoteMode && this.blindSec > 0 && !this.sngBlindCapped &&
         Date.now() - this.sngBlindAt >= this.blindSec * 1000) {
       this.sngBlindAt = Date.now();
-      const cap = this.sngBlindCap();
-      const nextBb = Math.min(cap, this.bb * 2);
+      const nextBb = sngBlindBb(this.sngBlindLevel + 1);
       if (nextBb <= this.bb) {
         // 已到顶：置 capped，之后周期不再触发涨盲，只 toast 一次。
         this.sngBlindCapped = true;
@@ -1230,7 +1241,7 @@ class TableScene extends Scene {
         this.game.sb = this.sb;
         this.game.bb = this.bb;
         sfx.play('blind');
-        if (this.bb >= cap) {
+        if (this.bb >= this.sngBlindCap()) {
           this.sngBlindCapped = true;
           this.router.toast('盲注上涨至封顶：' + this.sb + '/' + this.bb);
         } else {

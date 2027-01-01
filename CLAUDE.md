@@ -14,7 +14,7 @@
 ├── core/poker-core.js          纯逻辑德州扑克引擎（权威源）
 ├── logic/                      共享纯逻辑层（原 miniprogram/utils，零转译复用）
 │   ├── core/poker-core.js      引擎副本（与根 core/ 逐字节一致，测试守卫）
-│   └── utils/                  auth / cloud / room-sync / sfx / advisor / hand-chart / 题库 / 存档 / 内联云 SDK
+│   └── utils/                  auth / cloud / room-sync / sfx / advisor / hand-chart / review-check / 题库 / 存档 / 内联云 SDK
 ├── src/                        小游戏运行时与场景（Canvas UI）
 │   ├── main.js                 启动器：登录、启动 query、主循环
 │   ├── runtime/                env（getApp shim + wx 适配）/ canvas / input / scene / theme
@@ -41,8 +41,8 @@
 9. **教学层只服务练习模式**：教练建议（`P.advise(..., { practiceMode: true })` + `advisor`）在 `mode !== 'ai'` 或 `remoteMode` 时一律返回 null，与引擎侧 `practiceMode` 闸门构成双保险；对手读数卡吃 `logic/utils/opponent-stats.js`（本桌滚动统计，VPIP 一手只计一次、盲注与过牌不计），好友房同样可用（只是给的是真人数据）。长按判定在 `InputManager.onTouchEnd` 里按按住时长完成，没有定时器。
 10. **牌桌布局只有一个来源**：座位环 `CX/CY/RX/RY`、面板尺寸 `SEAT`、公共牌 `BOARD` 都在 `src/ui/table-layout.js` 顶部，改尺寸后跑 `npm run test:runtime`——座位不重叠用的是 `seatBoxes()` 的真实矩形相交断言，不是拍脑袋阈值。
 11. **配色与牌面样式只在 `src/runtime/theme.js` + `widgets.card()`**：新增颜色先看 `theme.color` 有没有现成键，不要在渲染代码里写死十六进制；牌面的花色一律用 `widgets.suitShape()` 矢量画（**不要**改回 ♠♣♦♥ 字体字形——各字体字号占比/基线不同，四花会大小不一）；`card()` 的 `opt.tuck` 传**数字**（被面板压住的像素高），字与花都收进可见区，`npm run test:card-ui` 守这条。
-12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 14 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满、单手结算单 6 人 / 9 人）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
-13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && !!params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。涨盲有封顶 `sngBlindCap()` = `max(初始bb=30, min(30×16, buyIn/2))`（=480），到达后 `sngBlindCapped=true` 只 toast 一次并停止翻倍；涨盲间隔文案统一走 `table-format.fmtMinutes()`（秒→「N 秒 / N 分钟 / N.N 分钟」）。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
+12. **改 UI 先看预览图，别直接上传真机**：`npm run preview:table`（`scripts/preview-table.js`）用纯 Node 的 Canvas2D→SVG 录制器跑真实的 `widgets.js` + `table-render.js`，再用本机 Chrome headless 截成 926×428@2x PNG，产出 15 个场景（6 人翻牌/摊牌、9 人翻前、教练卡、加注面板、结算卡、对手读数卡、8 人好友房空位、等待室空房、好友房 SNG、SNG 等待室、8 人好友房坐满、单手结算单 6 人 / 9 人、日志展开）到 `docs/ui-preview/`；手动跑脚本时它还会顺带写同名 `.svg`/`.html`，提交前删掉。
+13. **赛制只用派生位 `sngMode` 判断**：`mode` 恒为 `ai`/`sng`/`friend`（好友房进房、云同步、空位、房主权威全挂 `'friend'`），好友房也想打淘汰赛时靠 `sngMode = mode==='sng' || (mode==='friend' && !!params.sng)` + `blindSec`（秒）表达；新增赛制逻辑一律判 `this.sngMode`，不要再写 `mode === 'sng'`。涨盲只在权威端跑（`!remoteMode`），镜像端只显示「每 N′ 涨盲」等房主广播盲注级。涨盲按 `table-constants.js` 的 `SNG_BLIND_LEVELS` 每级 ×2 翻倍推进（大盲 20/40/80/160/320，起始 10/20 = 100BB，2000 买入），`sngBlindCap()` 取末级 320，到达后 `sngBlindCapped=true` 只 toast 一次并停止涨盲；涨盲间隔文案统一走 `table-format.fmtMinutes()`（秒→「N 秒 / N 分钟 / N.N 分钟」）。赛制的权威来源是房间行 `poker_rooms.game_mode / blind_up_sec`，建房与入房都按它对齐。
 14. **等待室预建的 `game` 不能直接开打**：`_pollFriend` 在 waiting 阶段会 `_buildGame()` 预建一份「只有房主在座」的局并用它渲染座位，房主点开局时必须 `startGame({ humanSeats, names })` 按云端在线行（`roomSync.poll` 的 `isOnline`）**重建**，否则新入座的好友仍是 `sittingOut` → `startHand` 报人数不足（SNG 下还会误走终局名次）。`startHand` 失败时 SNG 走 `_abortToWaiting()` 退回等待室，**不要**调 `_sngDetectEliminations/_sngFillMissingPlaces`。
 15. **`wx.showActionSheet` 最多 6 项**：超过真机直接 `fail`（表现为点了没反应）。菜单超过 5 个可选项时按「5 个 + 1 个翻页/返回」分页（见 `HomeScene._myRooms(page)`），索引严格按当前页 `list` 取。AI 对战入口是两步选择（先难度 3 档、再人数 5 档 `[2,4,6,8,9]`），均 ≤6 项。
 16. **等待室「我」的分行按奇偶自适应**（`waitSplitMyRow(total)`）：总数奇数才让「你（我）」独占一行 + 其余两列，偶数总数并回两列网格（我在左上第一格仍用金框/金色/「你（我）」区分）。不要改回无条件分行，也不要让「我」和好友用同一套样式。
@@ -62,6 +62,10 @@
 
 29. **起手牌热力表（0.8.0，纯静态教学）**：`logic/utils/hand-chart.js` 把 `advisor.classifyHole` 的 169 种翻前起手牌包装成 13×13 矩阵数据（`chartMatrix()` / `allCells()` / `handCell(hi,lo,suited)`），`TIERS` 五档与 `TIER_BY_TAG` 是分档与文案的唯一来源，**不要另起评分口径**（表内与教练卡说法必须一致）。`src/scenes/hand-chart.js` 的 `HandChartScene` 从首页左栏第 7 项「起手牌表」（tag `home:hand-chart`）进入；上三角每格上半=同花(s)、下半=非同花(o)、对角=口袋对子，共登记 169 个命中区；格内色块按 `TIER_STYLE`，选中格用金框 + 白色角标（金色顶档格上金框对比不足），右侧详情给示例牌面、档位、牌理与同点数 s/o 对照。只做翻前静态分档科普，**不在对局中调用、不产实时行动建议**（合规硬约束同每日一题）。新增教学场景须同步 `pack.js` 的 `required` 清单与 `scripts/preview-hand-chart.js` 视觉预览。
 
+30. **日志展开 / 结算教学角标 / 复盘决策体检（0.8.1，P1 收尾）**：① `table-log.js renderLog(g, scene, hit)` 第三参为命中管理器（不传时只画不注册，离线录制器兼容）；`scene.logExpanded` 切 3 行窄条 ↔ 12 行半透明历史，顶部 16px 标题带放「牌局动态 / 展开·收起」按钮（tag `log:toggle`），正文从标题带下开始避免长行折行顶到按钮；命中区早于 `settle:skip`，结算单弹出时点按钮按「跳过下一手」处理。② `logic/utils/review-check.js` 的 `settlementTip(data)` 给结算单公共牌带右侧一句静态牌理（摊牌局解释金框=最佳五张，弃牌局说明靠下注压力取胜），只手牌结束后展示。③ 同模块 `decisionCheck(rec)` 从复盘事件流找我在四条街的第一个实质动作，用 `P.quickEquity` + **固定 seed**（`handNo:street:date`，同局可复现）、按街已发出的公共牌回算胜率；`toCall` 只取 call 的 amount，主动下注显示赔率「—」（不写 0.0% 免误读免费跟注），`facingBet` 用本街起始底池判断过牌局面；tone/牌理复用 `advisor.explainAdvice`，推荐方向与 `P.advise` 同阈值，再给「与推荐方向一致/更激进/更保守」。`ReplayScene.showCheck` 开关（tag `replay:check`）与逐街事件流**共用右侧下半区、互斥**；`_reviewCheck()` 按 `selected:handNo:date` 缓存，蒙特卡洛绝不能每帧重算。合规：只在对局结束后静态复盘，不产实时行动建议。新增纯逻辑模块须同步 `pack.js` 的 `required` 清单。
+
+31. **SNG 100BB 起始 + 倍数涨盲、盲位标记不遮牌（0.8.2）**：① 2000 买入起始 **10/20 = 100BB**（`onEnter` 不再区分 sng/ai）；玩家口径「涨盲按倍数涨没问题，2000 一个买入，初始大小盲应该是 10/20」——保留每级 ×2 翻倍，只把起点从 15/30（67BB）改回 10/20。`table-constants.js` 的 `SNG_BLIND_BASE_BB=20 / SNG_BLIND_FACTOR=2 / SNG_BLIND_MAX_LEVEL=4` 生成 `SNG_BLIND_LEVELS = [20,40,80,160,320]`，是盲注级唯一来源；`sngBlindBb(level)` 夹取、`SNG_BLIND_CAP_BB=320` 为封顶，`sngBlindCap()` 直接返回末级，`sb = round(bb/2)`。三处盲注赋值（`onEnter` / `startGame` 复位 / `_restoreBaseFields`）都从 `sngBlindBb()` 推导，禁止再写死 15/30；`startGame` 在恢复流程里先跑，故 `_applyRestoreSng` 必须按 `sngBlindLevel` 重新装回 `this.bb/this.sb` **和** `game.sb/game.bb`，否则「继续」会退回 10/20 而下次涨盲按 level+1 跳级。`_applyRestoreSng` 另外仍管名次/计时。② `table-layout.js` 的 `blindTagRect(pos, isMe)` 统一给出 D/SB/BB 圆钮锚点（面板左下角、半径 9），我用圆钮替换旧 `W.pill`（旧 pill 接在名字后直接压住第一张底牌），对手圆钮从右下角挪到左下角；几何断言覆盖 2~9 人桌全座位的底牌/头像/文字区不交叠。新增座位装饰一律先过 `blindTagRect` 口径，别再往名字后面塞胶囊。
+
 ## 常用命令
 
 ```bash
@@ -70,9 +74,10 @@ npm run test:engine      # 410 项引擎断言
 npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Canvas）
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
-npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-node scripts/preview-hand-chart.js  # 起手牌热力表预览（SELECT=72o 可指定选中牌）
-npm run pack             # 生成 dist/game-theory-minigame-0.8.0.zip（主包上限 4MB）
+npm run preview:table    # 渲染 15 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
+node scripts/preview-hand-chart.js   # 起手牌热力表预览（SELECT=72o 可指定选中牌）
+node scripts/preview-review-check.js  # 复盘决策体检预览
+npm run pack             # 生成 dist/game-theory-minigame-0.8.2.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

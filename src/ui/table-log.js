@@ -150,30 +150,46 @@ function layoutChips(g, y, labels, opts) {  const o = opts || {};
 }
 
 /**
- * 牌局动态：底部左侧一条窄条（两行）。
+ * 牌局动态：底部左侧一条窄条（折叠 3 行 / 展开 12 行历史）。
  * 旧版是一块 190×112 的不透明面板，压在牌桌椭圆和左下座位上，既挡牌又看不清。
+ * 折叠态保持窄条，点右上角「展开」切成半透明历史面板，解决「刚才谁加注了多少」
+ * 查不到的问题（docs/review-2026-12-30-minigame.md 的待办）。
+ * hit 可选：不传时只画不注册命中（旧调用点/离线录制器兼容）。
  */
-function renderLog(g, scene) {
+const LOG_MAX_ROWS = 12;
+const LOG_COLLAPSE_ROWS = 3;
+
+function renderLog(g, scene, hit) {
   const log = (scene.game && scene.game.log) || [];
   if (!log.length) return;
-  const x = 12, w = 208, bottom = 418, inner = w - 20, lh = 19;
+  const expanded = !!scene.logExpanded;
+  const x = 12, w = expanded ? 300 : 208, bottom = 418, inner = w - 20, lh = 19;
+  const maxRows = expanded ? LOG_MAX_ROWS : LOG_COLLAPSE_ROWS;
   const size = theme.font.xs;
-  // 从最新一条往下排，总共最多 3 行：摊牌行（含 5 张最佳牌）常超宽，
-  // 宁可折行也不要用 canvas 的 maxWidth 水平压缩——字被挤扁比换行难看得多。
+  // 从最新一条往下排：摊牌行（含 5 张最佳牌）常超宽，宁可折行也不要用
+  // canvas 的 maxWidth 水平压缩——字被挤扁比换行难看得多。
   const picked = [];
   let rows = 0;
-  for (let i = log.length - 1; i >= 0 && rows < 3; i--) {
+  for (let i = log.length - 1; i >= 0 && rows < maxRows; i--) {
     const str = '· ' + String(log[i].text);
     const need = wrapRows(g, str, size, inner);
-    const use = Math.max(1, Math.min(need, 3 - rows));
+    const use = Math.max(1, Math.min(need, maxRows - rows));
     picked.push({ e: log[i], str: str, lines: use });
     rows += use;
   }
   picked.reverse();   // 画的时候旧的在上、新的在下
-  const h = 12 + rows * lh;
+  // 顶部 16px 是标题带（标题 + 展开按钮），日志正文从其下开始，长行折行不会顶到按钮。
+  const headH = 16;
+  const h = headH + 8 + rows * lh;
   const y = bottom - h;
-  W.panel(g, x, y, w, h, { radius: 8, fill: 'rgba(8,18,15,0.72)', stroke: 'rgba(42,86,70,0.75)' });
-  let cy = y + 15;
+  W.panel(g, x, y, w, h, {
+    radius: 8,
+    fill: expanded ? 'rgba(8,18,15,0.90)' : 'rgba(8,18,15,0.72)',
+    stroke: 'rgba(42,86,70,0.75)'
+  });
+  W.text(g, expanded ? '牌局动态 · 最近 ' + picked.length + ' 条' : '牌局动态',
+    x + 10, y + headH / 2, { size: 9, color: C.dim });
+  let cy = y + headH + 12;
   picked.forEach((p, i) => {
     const newest = i === picked.length - 1;
     W.wrapText(g, p.str, x + 10, cy, inner, lh, {
@@ -182,6 +198,18 @@ function renderLog(g, scene) {
     });
     cy += p.lines * lh;
   });
+  // 展开/收起按钮：贴在面板右上角。命中区在 renderTable 中早于结算单的
+  // settle:skip 注册，所以结算单弹出时点这里会按「跳过下一手」处理，不会误展开。
+  const bw = 36, bh = 14, bx = x + w - bw - 6, by = y + 1;
+  W.roundRect(g, bx, by, bw, bh, 4,
+    expanded ? 'rgba(232,188,106,0.18)' : 'rgba(255,255,255,0.05)', 'rgba(214,178,104,0.35)', 1);
+  W.text(g, expanded ? '收起' : '展开', bx + bw / 2, by + bh / 2, {
+    size: 9, color: expanded ? C.gold : C.muted, align: 'center'
+  });
+  if (hit) {
+    hit.addHit(bx, by, bw, bh, () => { scene.logExpanded = !scene.logExpanded; },
+      { tag: 'log:toggle' });
+  }
 }
 
 /**
@@ -224,5 +252,7 @@ module.exports = {
   actionTagEntries,
   actionTags,
   renderLog,
+  LOG_MAX_ROWS,
+  LOG_COLLAPSE_ROWS,
   wrapRows
 };

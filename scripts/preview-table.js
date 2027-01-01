@@ -488,7 +488,7 @@ function main() {
     const players = names.map((nm, i) => ({
       id: i, name: nm, seat: i, stack: 2000, isHuman: i === 0, style: 'balanced'
     }));
-    const g = P.createGame({ players, sb: 15, bb: 30, dealerSeat: 0, seed: 20261261 });
+    const g = P.createGame({ players, sb: 10, bb: 20, dealerSeat: 0, seed: 20261261 });
     g.startHand();
     return g;
   })();
@@ -549,6 +549,19 @@ function main() {
   }
   const s14 = makeScene(g14, { mode: 'ai', nextHandAt: Date.now() + 8000 });
   render('14-hand-settlement-9max', s14.scene, outDir);
+
+  // 16) 日志面板展开态：12 行半透明历史（点「展开」后的样子）
+  const g16 = newGame(6, { seed: 61 });
+  playTo(g16, 3);
+  g16.log = [];
+  for (let i = 0; i < 10; i++) {
+    g16.log.push({
+      text: `座位${i % 3} ${['苏晴', '陈默', '赵岩'][i % 3]} ${i % 4 === 0 ? '加注 至' : '跟注'} ${60 + i * 20}`,
+      t: Date.now() - i * 1000, kind: i % 5 === 0 ? 'win' : ''
+    });
+  }
+  const s16 = makeScene(g16, { logExpanded: true });
+  render('16-log-expanded', s16.scene, outDir);
 
   console.log('\n输出目录：' + outDir);
 }
