@@ -66,6 +66,10 @@
 
 31. **SNG 100BB 起始 + 倍数涨盲、盲位标记不遮牌（0.8.2）**：① 2000 买入起始 **10/20 = 100BB**（`onEnter` 不再区分 sng/ai）；玩家口径「涨盲按倍数涨没问题，2000 一个买入，初始大小盲应该是 10/20」——保留每级 ×2 翻倍，只把起点从 15/30（67BB）改回 10/20。`table-constants.js` 的 `SNG_BLIND_BASE_BB=20 / SNG_BLIND_FACTOR=2 / SNG_BLIND_MAX_LEVEL=4` 生成 `SNG_BLIND_LEVELS = [20,40,80,160,320]`，是盲注级唯一来源；`sngBlindBb(level)` 夹取、`SNG_BLIND_CAP_BB=320` 为封顶，`sngBlindCap()` 直接返回末级，`sb = round(bb/2)`。三处盲注赋值（`onEnter` / `startGame` 复位 / `_restoreBaseFields`）都从 `sngBlindBb()` 推导，禁止再写死 15/30；`startGame` 在恢复流程里先跑，故 `_applyRestoreSng` 必须按 `sngBlindLevel` 重新装回 `this.bb/this.sb` **和** `game.sb/game.bb`，否则「继续」会退回 10/20 而下次涨盲按 level+1 跳级。`_applyRestoreSng` 另外仍管名次/计时。② `table-layout.js` 的 `blindTagRect(pos, isMe)` 统一给出 D/SB/BB 圆钮锚点（面板左下角、半径 9），我用圆钮替换旧 `W.pill`（旧 pill 接在名字后直接压住第一张底牌），对手圆钮从右下角挪到左下角；几何断言覆盖 2~9 人桌全座位的底牌/头像/文字区不交叠。新增座位装饰一律先过 `blindTagRect` 口径，别再往名字后面塞胶囊。
 
+32. **好友房房主权威端消失的即时收尾（0.8.3，M4）**：用户反馈「房主被淘汰或离开，牌局就卡住」。病根不是引擎——实测房主被淘汰后引擎会跳过 0 筹码座位、房主端广播与好友端镜像能连续推进 3 手；真凶是**房主进程消失但座位行还在**时，那行 `state` 是最后一张 playing 快照、`seq` 永不再变，好友端按 seq 收敛直接 return，要等 `OFFLINE_MS`(15s) 心跳过期后 `lastSeqAt` 才停刷、再等 `HOST_STALE_EXIT_MS`(30s) 才退房，约 45s 画面完全静止。修法：① `room-sync.js` 新增 `hostStatus(rows, hostUid, now)` 三态（online / offline / missing）——`hostRow` 只按 `owner_id` 定位且不过滤在线，必须补这一层；② `_pollFriend` 好友端按三态判定，非 online 走 `_endOnHostLost()` 一次性提示 + 退房（`hostStaleLeft` 幂等闸门），`_checkHostStale` 只兜「行在、心跳在线、seq 长期不动」；③ 房主 `leaveRoom()` 在对局中先广播 `kind:'ended', reason:'host_left'` 再删行，好友端收到该 reason 立即退房（**不能切结算面板**，权威端已不在），覆盖删行失败/好友端抢先 poll 的时序窗口；④ `table-sng.js` 房主本人被淘汰时 toast「请留桌主持，离场将结束整桌」，防呆避免房主一被淘汰就退出。**不做房主迁移**：`poker_rooms.owner_id` 是服务端权威，客户端改不了，`hostRow/hostStateOf` 只认它，好友端无法安全接管权威快照（且 SNG 名次表只在房主端），因此房主离场＝本桌结束是既定产品语义，目标是「立即且明确」而非「继续打」。回归在 `tests/test-room-sync.js` 的 D 段（95 项断言，含端到端离线即时收尾与 5 条静态接线守卫）。⚠️ **0.8.4 已推翻本段「不做房主迁移」的产品结论**（用户口径：纯 AI 对战房房主离桌可结束整桌，好友房必须打到整桌倒计时），见规则 33；三态判定与即时响应仍沿用，`host_left` 广播与「立即退房」语义已废止。
+
+33. **好友房权威端迁移与整桌倒计时（0.8.4）**：把「房间归属」与「当前发牌/广播权威」拆开——`poker_rooms.owner_id` 永不变（房卡/关房/复盘归属），新增 `host_uid`（初始 = owner）由云函数 rpc `poker_handover_host` 事务化 CAS 迁移给「在线真人中座位号最小」的好友；`migrations/006-host-handover.sql` 是 PG 侧等价契约，触发器与 `enforceSeatHost` 都改按 `COALESCE(host_uid, owner_id)` 改写 `is_host`。rpc 仅在当前权威心跳过期/行消失、房间未过倒计时（限时房 `created_at + duration_min`，不限时房 24h TTL）、且**除权威外仍有在线真人好友**时放行；`no_friend`（纯 AI 桌）→ 好友端 `_endOnHostLost` 立即收尾，`not_elected`/`already_handed`/`host_alive` → 继续镜像（后者顺带切到新权威 uid）。客户端 `_resolveHostLoss` 是唯一决策入口，`_checkHostStale` 与 `host_left` 旧广播都汇入它；`leaveRoom` 不再广播 `ended(host_left)`。接管端**不重建引擎**：本地 game 保持「我=本地 0」的镜像重映射，只挂 `_hostSeatMap`（与 `loadSnapshot` 的 remap 同构，镜像期缓存在 `_mirrorSeatMap`，避免房主删行后快照丢失）做广播侧反映射，纯函数集中在 `logic/utils/host-mirror.js`；`_roomSeatToLocal`、真人行同步、`summaryBySeat`、等待室机器人座位也走同一映射。SNG 名次/涨盲随 `state.sngState` 迁移（镜像端缓存 `_mirrorSngState`）。到 `roomEndAt` 由接管者 `update()` 收局（`rpcCloseRoom`/`rpcSaveHandReplay` 也已放行 `host_uid`）。回归在 `tests/test-room-sync.js` D/E 段（135 项断言，含三端接管→继续推进→到点收局、纯 AI 桌收尾、host-mirror 全字段纯函数）。**改云函数必须先用资源方 AppID 部署 `pokerApi` 再传体验版**，否则线上无该 rpc。
+
 ## 常用命令
 
 ```bash
@@ -77,7 +81,7 @@ npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 15 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
 node scripts/preview-hand-chart.js   # 起手牌热力表预览（SELECT=72o 可指定选中牌）
 node scripts/preview-review-check.js  # 复盘决策体检预览
-npm run pack             # 生成 dist/game-theory-minigame-0.8.2.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.8.4.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

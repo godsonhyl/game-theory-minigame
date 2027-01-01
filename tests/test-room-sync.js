@@ -70,7 +70,8 @@ const store = {
 const DEFAULTS = {
   poker_room_seats: { seat: 0, name: '', is_host: false, state: null, action: null, ready_hand: 0 },
   poker_profiles: { nickname: '玩家', room_cards: 12, total_hands: 0, total_wins: 0, total_net: 0, last_checkin: '', bonus_base: 0 },
-  poker_rooms: { mode: 'friend', max_players: 6, duration_min: 0, status: 'active' }
+  poker_rooms: { mode: 'friend', max_players: 6, duration_min: 0, status: 'active',
+    host_uid: '', created_at: '' }
 };
 let rowSeq = 100;
 
@@ -169,6 +170,47 @@ const fakeCloud = {
         p.total_wins = (p.total_wins || 0) + (row.won ? 1 : 0);
         p.total_net = (p.total_net || 0) + row.net;
         return Promise.resolve({ data: row, error: null });
+      }
+      // 0.8.4 权威迁移：与 cloudfunctions/pokerApi/rpcHandoverHost 同口径的内存实现
+      if (fn === 'poker_handover_host') {
+        const roomNo = args.p_room;
+        let room = store.poker_rooms.filter(r => r.room_no === roomNo && r.status === 'active')[0];
+        if (!room) {
+          room = Object.assign({ id: rowSeq++, room_no: roomNo, owner_id: 'uid_host',
+            host_uid: 'uid_host', status: 'active', duration_min: 0,
+            created_at: new Date().toISOString() }, DEFAULTS.poker_rooms);
+          store.poker_rooms.push(room);
+        }
+        const hostUid = room.host_uid || room.owner_id;
+        const now = Date.now();
+        const created = Date.parse(room.created_at) || now;
+        const endAt = created + ((Number(room.duration_min) || 0) * 60000 || 24 * 3600 * 1000);
+        const reply = data => Promise.resolve({ data, error: null });
+        if (now >= endAt) return reply({ ok: false, reason: 'room_expired', host_uid: hostUid, room_end_at: endAt });
+        const seats = store.poker_room_seats.filter(r => r.room_no === roomNo);
+        const fresh = r => {
+          const t = r.heartbeat_at && Date.parse(r.heartbeat_at);
+          return !!t && (now - t) <= roomSync.SYNC.OFFLINE_MS;
+        };
+        const hostRowX = seats.filter(r => r.owner_id === hostUid)[0];
+        if (hostRowX && fresh(hostRowX)) {
+          return reply({ ok: false, reason: 'host_alive', host_uid: hostUid, room_end_at: endAt });
+        }
+        const others = seats
+          .filter(r => r.owner_id !== hostUid && fresh(r) && Number(r.seat) >= 0)
+          .sort((a, b) => (Number(a.seat) - Number(b.seat)) ||
+            String(a.owner_id).localeCompare(String(b.owner_id)));
+        if (!others.length) return reply({ ok: false, reason: 'no_friend', host_uid: hostUid, room_end_at: endAt });
+        const elected = others[0].owner_id;
+        if (elected !== currentUid) {
+          return reply({ ok: false, reason: 'not_elected', host_uid: hostUid,
+            next_host_uid: elected, room_end_at: endAt });
+        }
+        room.host_uid = currentUid;
+        room.host_handover_at = new Date().toISOString();
+        // 对应云端 enforceSeatHost：迁移后 is_host 归新权威
+        seats.forEach(r => { r.is_host = (r.owner_id === currentUid); });
+        return reply({ ok: true, host_uid: currentUid, room_end_at: endAt });
       }
       // 其余 rpc 调用在 test-room-sync 不触发，返回空成功
       return Promise.resolve({ data: null, error: null });
@@ -328,8 +370,8 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
       .sort()
       .map(f => fs.readFileSync(path.join(sceneDir, f), 'utf8'))
       .join('\n');
-    ok(/this\.roomOwnerUid\s*=\s*room\.owner_id/.test(tableSrcM3),
-      'M3 接线：_enterFriend 把查到的 room.owner_id 存入 this.roomOwnerUid');
+    ok(/this\.roomOwnerUid\s*=\s*room\.host_uid\s*\|\|\s*room\.owner_id/.test(tableSrcM3),
+      'M3 接线：_enterFriend 把可迁移权威 host_uid（回落 owner_id）存入 this.roomOwnerUid');
     ok(/roomSync\.hostStateOf\(rows,\s*this\.roomOwnerUid\)/.test(tableSrcM3),
       'M3 接线：_pollFriend 调 hostStateOf 时传 this.roomOwnerUid');
     ok(/roomSync\.buildWaitLayout\([^)]*this\.roomOwnerUid\)/.test(tableSrcM3),
@@ -571,6 +613,229 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
 
     host.onExit();
     guest.onExit();
+  }
+
+  /* ============================================================
+   * D. 0.8.4 权威端迁移（用户反馈「好友房房主离桌不该结束，要打到整桌倒计时」）
+   *    纯 AI 桌（无在线真人好友）→ 房主离桌即收尾；
+   *    好友房 → 服务端把 host_uid 迁给在线真人好友，接管端继续发牌/广播，
+   *    本地 game 保持「我=0 号位」，只在广播/消化两侧做座位反映射。
+   * ========================================================== */
+  {
+    const { TableScene } = require(path.join(__dirname, '..', 'src', 'scenes', 'table'));
+    const { auth } = require(path.join(MP, 'utils', 'auth'));
+    const hostMirror = require(path.join(MP, 'utils', 'host-mirror'));
+    const ROOM = '700903';
+    const toastLog = [];
+    const makeRouter2 = () => ({
+      _manager: { input: { _sceneBack: () => {}, addHit: () => {} } },
+      app: { globalData: { ready: true, user: { id: currentUid }, profile: null } },
+      toast: m => toastLog.push(String(m)), confirm: async () => true,
+      back: () => true, reLaunch: () => {}, push: () => {}
+    });
+    store.poker_rooms.push({
+      id: 9001, room_no: ROOM, owner_id: 'uid_host', host_uid: 'uid_host',
+      max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+    });
+    auth.findRoom = async no => (store.poker_rooms.filter(r => r.room_no === no)[0] || null);
+    auth.getSession = async () => ({ user: { id: currentUid } });
+    auth.myName = () => ({ uid_host: '房主', uid_guest: '好友甲', uid_guest2: '好友乙' })[currentUid] || '玩家';
+    auth.saveRecord = async () => ({ ok: true });
+
+    currentUid = 'uid_host';
+    const h = new TableScene(makeRouter2());
+    h.onEnter({ mode: 'friend', room: ROOM, max: 4, host: true });
+    await flush();
+    currentUid = 'uid_guest';
+    const g = new TableScene(makeRouter2());
+    g.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    currentUid = 'uid_guest2';
+    const g2 = new TableScene(makeRouter2());
+    g2.onEnter({ mode: 'friend', room: ROOM, max: 4, host: false });
+    await flush();
+    await flush(10);
+    currentUid = 'uid_host'; await h._pollFriend();
+    currentUid = 'uid_guest'; await g._pollFriend();
+    currentUid = 'uid_guest2'; await g2._pollFriend();
+    currentUid = 'uid_host'; h.startGame({ humanSeats: { 0: true, 1: true, 2: true } }); await h._pollFriend();
+    currentUid = 'uid_guest'; await g._pollFriend();
+    currentUid = 'uid_guest2'; await g2._pollFriend();
+    ok(g.phase === 'playing' && g.remoteMode === true, 'D 前置：好友端进入 playing 镜像');
+
+    const rowsD = await roomSync.poll(ROOM);
+    eq(roomSync.hostStatus(rowsD, 'uid_host', Date.now()), 'online', 'D hostStatus：心跳新鲜 → online');
+    const hostRowD = store.poker_room_seats.filter(r => r.owner_id === 'uid_host' && r.room_no === ROOM)[0];
+    ok(!!hostRowD.state && hostRowD.state.kind === 'playing', 'D 前置：权威行带 playing 快照');
+    hostRowD.heartbeat_at = iso(Date.now() - roomSync.SYNC.OFFLINE_MS - 1000);
+    eq(roomSync.hostStatus(rowsD, 'uid_host', Date.now()), 'offline', 'D hostStatus：心跳过期 → offline');
+    eq(roomSync.hostStatus([], 'uid_host', Date.now()), 'missing', 'D hostStatus：权威行消失 → missing');
+
+    /* ---- 核心：房主离场 → 好友接管，牌局不结束 ---- */
+    currentUid = 'uid_host';
+    await h.leaveRoom();
+    ok(!store.poker_room_seats.some(r => r.owner_id === 'uid_host' && r.room_no === ROOM),
+      'D 房主离场：删行且不再广播 ended(host_left)');
+    currentUid = 'uid_guest';
+    await g._pollFriend();
+    await flush(8);
+    ok(g.host === true && g.remoteMode === false, 'D 接管：好友端升为权威端（不再镜像）');
+    ok(g.roomOwnerUid === 'uid_guest', 'D 接管：权威 uid 切到接管者');
+    ok(!!g._hostSeatMap && g._hostSeatMap.localToRoom[0] === g.myRoomSeat,
+      'D 接管：本地 0 号位反映射回我的房间座位');
+    ok(g.hostStaleLeft === false && g.leaving === false, 'D 接管：好友房不因房主离场结束');
+    ok(toastLog.some(t => t.indexOf('接替主持') >= 0), 'D 接管：明确提示由你接替主持');
+    eq(store.poker_rooms.filter(r => r.room_no === ROOM)[0].host_uid, 'uid_guest',
+      'D 服务端：host_uid 迁移给接管者');
+
+    currentUid = 'uid_guest';
+    await g._pollFriend();
+    const st = roomSync.hostStateOf(await roomSync.poll(ROOM), 'uid_guest');
+    ok(!!st && st.kind === 'playing', 'D 接管：新权威继续广播 playing 快照');
+    const roomSeats = st.snapshot.players.map(p => p.seat);
+    ok(roomSeats.indexOf(g.myRoomSeat) >= 0 && roomSeats.indexOf(0) >= 0,
+      'D 接管：广播快照按房间座位号（我≠本地 0）');
+    ok(st.legal === null || st.legal.seat === hostMirror.toRoomSeat(g.game.actionSeat, g._hostSeatMap),
+      'D 接管：legal.seat 同样反映射');
+    ok(!!st.sngState || !g.sngMode, 'D 接管：SNG 赛制状态随广播迁移');
+
+    /* ---- 其他好友端：切到新权威继续镜像 ---- */
+    currentUid = 'uid_guest2';
+    await g2._pollFriend();
+    await g2._pollFriend();
+    ok(g2.roomOwnerUid === 'uid_guest' && g2.host === false,
+      'D 其他好友端：切到新权威 uid（host_alive 分支）');
+    ok(g2.phase === 'playing' && g2.remoteMode === true,
+      'D 其他好友端：牌局继续，未卡在最后一张快照');
+
+    /* ---- 接管后牌局真的能推进（动作 → 广播 → 镜像） ---- */
+    currentUid = 'uid_guest';
+    const actSeat = g.game.actionSeat;
+    if (actSeat >= 0) g._act(actSeat, 'call', 0);
+    await g._pollFriend();
+    const st2 = roomSync.hostStateOf(await roomSync.poll(ROOM), 'uid_guest');
+    ok(!!st2 && st2.seq !== st.seq, 'D 接管后：动作推进触发新权威广播（seq 变化）');
+    currentUid = 'uid_guest2';
+    await g2._pollFriend();
+    eq(g2._lastAppliedSeq, st2.seq, 'D 接管后：其他好友端跟上新快照');
+
+    /* ---- 整桌倒计时到点才收局（不是房主离场时） ---- */
+    currentUid = 'uid_guest';
+    g.roomEndAt = Date.now() - 1;
+    g.update(0.016);
+    ok(g.phase === 'result' && g.roomEndAt === 0, 'D 到点：接管者按整桌倒计时收局');
+    h.onExit(); g.onExit(); g2.onExit();
+
+    /* ---- 纯 AI 桌：无在线真人好友 → 房主离桌即结束整桌 ---- */
+    const ROOM2 = '700904';
+    store.poker_rooms.push({
+      id: 9002, room_no: ROOM2, owner_id: 'uid_host', host_uid: 'uid_host',
+      max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+    });
+    store.poker_room_seats.push(Object.assign({}, DEFAULTS.poker_room_seats, {
+      id: rowSeq++, room_no: ROOM2, owner_id: 'uid_host', seat: 0, is_host: true,
+      heartbeat_at: iso(Date.now() - 60000), name: '房主'
+    }));
+    currentUid = 'uid_guest';
+    const rAi = await roomSync.handoverHost(ROOM2);
+    eq(rAi && rAi.reason, 'no_friend', 'D 纯 AI 桌：rpc 拒绝迁移（no_friend）');
+    const savedHandover = roomSync.handoverHost;
+    roomSync.handoverHost = async () => ({ ok: false, reason: 'no_friend' });
+    const fake = Object.create(TableScene.prototype);
+    Object.assign(fake, {
+      host: false, destroyed: false, hostStaleLeft: false, room: ROOM2,
+      router: { toast: m => toastLog.push(String(m)) },
+      leaveRoom() { this.leaving = true; }
+    });
+    await fake._resolveHostLoss([], 'offline', Date.now());
+    ok(fake.hostStaleLeft === true && fake.leaving === true,
+      'D 纯 AI 桌：无真人好友时房主离桌即收尾');
+    // stale 兜底：rpc 确认权威心跳在线（进程卡死但没掉线）→ 明确收尾，不刷基线死循环
+    roomSync.handoverHost = async () => ({ ok: false, reason: 'host_alive', host_uid: 'uid_host' });
+    const fake2 = Object.create(TableScene.prototype);
+    Object.assign(fake2, {
+      host: false, destroyed: false, hostStaleLeft: false, room: ROOM2,
+      router: { toast: m => toastLog.push(String(m)) },
+      leaveRoom() { this.leaving = true; }
+    });
+    await fake2._resolveHostLoss([], 'stale', Date.now());
+    ok(fake2.hostStaleLeft === true && fake2.leaving === true,
+      'D stale 兜底：权威心跳在线但广播僵死时明确收尾（不无限重试）');
+    roomSync.handoverHost = savedHandover;
+
+    /* ---- 静态接线守卫 ---- */
+    const fs = require('fs');
+    const root = path.join(__dirname, '..');
+    const fsync = fs.readFileSync(path.join(root, 'src', 'scenes', 'table-friend-sync.js'), 'utf8');
+    const rsSrc = fs.readFileSync(path.join(MP, 'utils', 'room-sync.js'), 'utf8');
+    const cloudSrc = fs.readFileSync(path.join(root, 'cloudfunctions', 'pokerApi', 'index.js'), 'utf8');
+    const mig006 = fs.readFileSync(path.join(root, 'migrations', '006-host-handover.sql'), 'utf8');
+    ok(/roomSync\.hostStatus\(rows,\s*this\.roomOwnerUid,\s*now\)/.test(fsync),
+      'D 接线：_pollFriend 按 hostStatus 三态判定权威端');
+    ok(/await this\._resolveHostLoss\(/.test(fsync) && /this\._takeoverHost\(/.test(fsync),
+      'D 接线：权威丢失走 _resolveHostLoss / _takeoverHost');
+    ok(/_hostSeatMap/.test(fsync) && /_hostSnapshot\(/.test(fsync),
+      'D 接线：接管端广播挂座位反映射');
+    ok(/state\.kind === 'ended' && state\.reason === 'host_left'/.test(fsync),
+      'D 接线：兼容旧版 ended(host_left) 广播并交给迁移决策');
+    ok(/function handoverHost\(roomNo\)/.test(rsSrc) && /poker_handover_host/.test(rsSrc),
+      'D 接线：room-sync 暴露 handoverHost 并调同名 rpc');
+    ok(/function hostStatus\(rows, hostUid, nowMs\)/.test(rsSrc),
+      'D 接线：room-sync 导出 hostStatus 纯函数');
+    ok(/'poker_handover_host':\s*rpcHandoverHost/.test(cloudSrc) && /host_uid/.test(cloudSrc),
+      'D 接线：云函数注册迁移 rpc 并维护 host_uid');
+    ok(/room\.host_uid \|\| room\.owner_id/.test(cloudSrc),
+      'D 接线：is_host 按可迁移权威端改写');
+    ok(/poker_handover_host/.test(mig006) && /COALESCE\(host_uid, owner_id\)/.test(mig006),
+      'D 接线：006 迁移与云函数同口径（PG 触发器按 host_uid）');
+    const sngSrc = fs.readFileSync(path.join(root, 'src', 'scenes', 'table-sng.js'), 'utf8');
+    ok(/this\.host && p\.seat === 0/.test(sngSrc) && /请留桌主持/.test(sngSrc),
+      'D 接线：权威端被淘汰时提示留桌主持');
+  }
+
+  /* ============================================================
+   * E. host-mirror 纯函数：接管端本地压缩座位 ↔ 房间座位（0.8.4）
+   * ========================================================== */
+  {
+    const hm = require(path.join(MP, 'utils', 'host-mirror'));
+    // 房主广播的房间快照：座位 0..3，我（接管者）坐房间 2 号位
+    const roomSnap = { players: [{ seat: 0 }, { seat: 1 }, { seat: 2 }, { seat: 3 }] };
+    const map = hm.buildSeatMap(roomSnap, 2);
+    eq(map.roomToLocal, { 0: 1, 1: 2, 2: 0, 3: 3 }, 'E buildSeatMap：与 loadSnapshot 的 remap 同构');
+    eq(map.localToRoom, { 0: 2, 1: 0, 2: 1, 3: 3 }, 'E buildSeatMap：逆映射完备');
+    eq(hm.toRoomSeat(-1, map), -1, 'E toRoomSeat：无效座位返回 -1');
+    eq(hm.toRoomSeat(99, map), -1, 'E toRoomSeat：映射表外的座位返回 -1');
+    eq(hm.toLocalSeat(2, map), 0, 'E toLocalSeat：房间座位 → 本地座位');
+
+    const localSnap = {
+      players: [{ seat: 0 }, { seat: 1 }, { seat: 2 }, { seat: 3 }],
+      actionSeat: 2, dealerSeat: 1, sbSeat: 2, bbSeat: 3,
+      pots: [{ amount: 100, eligible: [0, 2], level: 0 }],
+      result: { winners: [2], awards: [{ seat: 2, amount: 100 }], evals: { 2: '两对' } },
+      reveal: { 0: ['As', 'Kd'], 3: ['Qd', 'Jd'] },
+      log: [{ text: '座位2 加注到 40' }, '座位0、3 赢得 40'],
+      boardCodes: [], handNo: 3, street: 'flop'
+    };
+    const out = hm.toRoomSnapshot(localSnap, map);
+    eq(out.players.map(p => p.seat), [2, 0, 1, 3], 'E toRoomSnapshot：players 反映射为房间座位');
+    eq([out.actionSeat, out.dealerSeat, out.sbSeat, out.bbSeat], [1, 0, 1, 3],
+      'E toRoomSnapshot：行动/庄/盲位四个字段同步反映射');
+    eq(out.pots[0].eligible, [2, 1], 'E toRoomSnapshot：边池资格座位');
+    eq(out.result.winners, [1], 'E toRoomSnapshot：赢家');
+    eq(out.result.awards[0].seat, 1, 'E toRoomSnapshot：奖励座位');
+    eq(Object.keys(out.result.evals), ['1'], 'E toRoomSnapshot：牌力评估 key');
+    eq(Object.keys(out.reveal).sort(), ['2', '3'], 'E toRoomSnapshot：亮牌 key');
+    eq(out.log[0].text, '座位1 加注到 40', 'E toRoomSnapshot：日志文本里的座位号');
+    eq(out.log[1], '座位2、3 赢得 40', 'E toRoomSnapshot：多赢家日志');
+    ok(hm.toRoomSnapshot(localSnap, null) === localSnap, 'E toRoomSnapshot：非接管端原样返回');
+    eq(hm.toRoomLegal({ seat: 0, toCall: 20 }, map).seat, 2, 'E toRoomLegal：legal.seat');
+    const sum = hm.toRoomSummaryBySeat({ 0: { seat: 0, net: 10 }, 2: { seat: 2, net: -10 } }, map);
+    eq(Object.keys(sum).sort(), ['1', '2'], 'E toRoomSummaryBySeat：按房间座位号');
+    eq(sum[2].seat, 2, 'E toRoomSummaryBySeat：行内 seat 同步改写');
+    eq(hm.toRoomSngPlaces({ 0: 1, 3: 2 }, map), { 2: 1, 3: 2 }, 'E toRoomSngPlaces：名次表按房间座位');
+    eq(hm.toLocalSngPlaces({ 2: 1, 3: 2 }, map), { 0: 1, 3: 2 }, 'E toLocalSngPlaces：接管端恢复');
+    eq(hm.toRoomWaitState({ seats: [{ seat: 1 }, { seat: 2 }] }, map).seats.map(s => s.seat),
+      [0, 1], 'E toRoomWaitState：等待室机器人座位');
   }
 
   /* ---------- 输出 ---------- */

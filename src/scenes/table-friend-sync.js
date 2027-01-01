@@ -6,9 +6,10 @@
  */
 const { auth } = require('../../logic/utils/auth');
 const roomSync = require('../../logic/utils/room-sync');
+const hostMirror = require('../../logic/utils/host-mirror');
 const tableView = require('../../logic/utils/table-view');
 const opponentStats = require('../../logic/utils/opponent-stats');
-const { BOT_NAMES, SNG_BLIND_SEC, HAND_END_DELAY_MS, TICK_MAX } = require('./table-constants');
+const { BOT_NAMES, SNG_BLIND_SEC, HAND_END_DELAY_MS, TICK_MAX, sngBlindBb } = require('./table-constants');
 
 function install(TableScene) {
   Object.assign(TableScene.prototype, {
@@ -84,7 +85,9 @@ function install(TableScene) {
         this._exitToHome();
         return;
       }
-      this.roomOwnerUid = room.owner_id || '';
+      // 0.8.4：权威端口径 = 可迁移的 host_uid（旧房无该字段回落 owner_id）。
+      // 房主离场后由服务端把 host_uid 改给在线真人好友，好友端据此继续镜像。
+      this.roomOwnerUid = room.host_uid || room.owner_id || '';
       this.seatCount = room.max_players || this.seatCount;
       // 空房默认：进好友房不预填机器人，等房主在等待室自己加（或真人入座）
       this.bots = 0;
@@ -94,8 +97,9 @@ function install(TableScene) {
         this.sngMode = true;
         this.blindSec = Math.max(30, Number(room.blind_up_sec) || SNG_BLIND_SEC);
         this.buyIn = 2000;
-        this.sb = 15;
-        this.bb = 30;
+        // 与 onEnter/startGame 同源：SNG 起始 10/20 = 100BB（0.8.2 遗漏过这里）
+        this.bb = sngBlindBb(0);
+        this.sb = Math.round(this.bb / 2);
         this.buyTotal = this.buyIn;
       }
       // 房间限时到点：以房间行 created_at 为基（房主与好友两端算出的到点一致），
@@ -179,20 +183,174 @@ function install(TableScene) {
     });
   },
   /**
-   * 好友端：房主僵死检测。
-   * 房主每轮 poll 都会 publishState(seq=Date.now())，所以「seq 不再变化」等价于
-   * 房主进程已经不在了（退出、断网、小程序被系统杀掉）。此时好友端的镜像永远
-   * 停在最后一张快照上，连「下一手」都没人发牌——必须主动退房，否则用户会以为
-   * 卡死。判据只在 poll **成功**时计时（poll 抛错会走 catch，不计 stale），
-   * 避免网络抖动被误判成房主掉线。
+   * 好友端：权威端僵死检测（心跳在线但 seq 长期不动）。
+   * 0.8.4 起不再直接退房：先问服务端能否迁移权威（_resolveHostLoss），
+   * 只有「纯 AI 桌 / 倒计时到点 / 权威仍活着但进程卡死」才收尾。
+   * 判据只在 poll **成功**时计时，避免网络抖动被误判成权威掉线。
    */
   _checkHostStale(now) {
-    if (this.host || this.destroyed || this.hostStaleLeft) return;
+    if (this.host || this.destroyed || this.hostStaleLeft || this._handoverPending) return;
     const base = this.lastSeqAt || this.syncStartedAt || now;
     if (now - base <= roomSync.SYNC.HOST_STALE_EXIT_MS) return;
+    this._resolveHostLoss(null, 'stale', now);
+  },
+  /** 好友端确认本桌确实无法继续：一次性提示 + 退房，幂等（hostStaleLeft 闸门）。 */
+  _endOnHostLost(msg) {
+    if (this.host || this.destroyed || this.hostStaleLeft) return;
     this.hostStaleLeft = true;
-    this.router.toast('房主已离线，房间已结束');
+    this.router.toast(msg);
     this.leaveRoom();
+  },
+  /**
+   * 权威端丢失后的唯一决策入口（0.8.4）。
+   *
+   * 旧语义「房主离场 = 本桌结束」只适用于纯 AI 对战房；好友房还有真人好友在座时，
+   * 服务端会把 poker_rooms.host_uid 迁给「在线真人中座位号最小」的那位，由他
+   * 接替发牌与广播，牌局一直打到整桌倒计时（roomEndAt）才收局。
+   *
+   * 只在权威异常时打一次 rpc；_handoverPending 防每轮 poll 并发调用，
+   * 网络失败不结束房间（连续 8 次才兜底退出），下一轮重试。
+   */
+  async _resolveHostLoss(rows, status, now) {
+    if (this.host || this.destroyed || this.hostStaleLeft || this._handoverPending) return;
+    this._handoverPending = true;
+    try {
+      const res = await roomSync.handoverHost(this.room);
+      if (res && res.ok && res.host_uid === this.myUid) {
+        this._takeoverHost(rows || [], now, res);
+        return;
+      }
+      if (res && (res.ok || res.reason === 'already_handed') && res.host_uid) {
+        // 别人已接管：切到新权威 uid，下轮按他的行继续镜像（不结束房间）
+        if (res.host_uid !== this.roomOwnerUid) {
+          this.roomOwnerUid = res.host_uid;
+          this._lastAppliedSeq = 0;     // 强制接受新房主第一张快照
+        }
+        this.sawHost = true;
+        this.lastSeqAt = now;
+        this._handoverFails = 0;
+        return;
+      }
+      if (res && (res.reason === 'not_elected' || res.reason === 'host_alive')) {
+        // stale 兜底：权威心跳还在线、rpc 也确认它仍活着，但 seq 已 30s 不动
+        // ——进程卡死且未掉线，服务端不会迁移，只能明确收尾（否则每轮刷基线死循环）。
+        if (res.reason === 'host_alive' && status === 'stale') {
+          this._endOnHostLost('权威端无响应，房间已结束');
+          return;
+        }
+        // 当选者还在走 rpc → 保持镜像，下一轮再问；
+        // host_alive 表示权威其实已迁移给别人（我掉线期间发生的），直接切到新权威。
+        if (res.reason === 'host_alive' && res.host_uid && res.host_uid !== this.roomOwnerUid) {
+          this.roomOwnerUid = res.host_uid;
+          this._lastAppliedSeq = 0;
+        }
+        this.sawHost = true;
+        this.lastSeqAt = now;
+        return;
+      }
+      const msg = res && res.reason === 'room_expired' ? '本桌时间到，房间已结束'
+        : (res && res.reason === 'room_gone') ? '房间已结束'
+          : '房主已离开，房间已结束（无真人好友接替）';
+      this._endOnHostLost(msg);
+    } catch (e) {
+      console.error('[table] 权威迁移失败', e && e.message);
+      this._handoverFails = (this._handoverFails || 0) + 1;
+      if (this._handoverFails >= 8) this._endOnHostLost('无法连接房间，已退出');
+    } finally {
+      this._handoverPending = false;
+    }
+  },
+  /**
+   * 接管权威端：本地 game 保持「我=0 号位」的镜像重映射，不做引擎重建；
+   * 只在广播/消化两侧挂 _hostSeatMap 反映射（见 logic/utils/host-mirror.js）。
+   * 这样渲染层、输入层、AI 调度、结算单全部沿用既有本地座位口径。
+   */
+  _takeoverHost(rows, now, res) {
+    const state = roomSync.hostStateOf(rows, this.roomOwnerUid);
+    const snap = state && state.kind === 'playing' && state.snapshot ? state.snapshot : null;
+    // 映射必须与 loadSnapshot 的 remap 同构：优先用镜像期缓存的映射（房主主动
+    // 离场会删行、最后一张快照随之消失，只有本地缓存可靠），其次用旧快照，
+    // 最后才按房间座位全集构造（waiting 态，我=0、其余按房间座位升序）。
+    let map = this._mirrorSeatMap || hostMirror.buildSeatMap(snap, this.myRoomSeat);
+    if (!map) {
+      map = hostMirror.buildSeatMap(
+        { players: Array.from({ length: this.seatCount }, (_, s) => ({ seat: s })) },
+        this.myRoomSeat);
+    }
+    this._hostSeatMap = map;
+    this.roomOwnerUid = this.myUid;
+    this.host = true;
+    this.remoteMode = false;
+    this.hostStaleLeft = false;
+    this.sawHost = true;
+    this.lastSeqAt = now;
+    this._lastAppliedSeq = 0;
+    this._lastPlayFp = null;
+    this._lastEndedFp = null;
+    this._lastWaitFp = null;
+    this._handoverFails = 0;
+    if (res && Number(res.room_end_at) > 0) this.roomEndAt = Number(res.room_end_at);
+    this._applyHostSngState((state && state.sngState) || this._mirrorSngState, map);
+
+    // 镜像期的旧动作上行不该被新权威重复消费：把各行当前 action.seq 记为已应用。
+    const applied = {};
+    (rows || []).forEach(r => {
+      if (r.action && Number(r.action.seq) > 0) applied[Number(r.seat)] = Number(r.action.seq);
+    });
+    this.appliedSeqBySeat = applied;
+    this.pendingAct = false;
+    this.remoteDeadline = 0;
+    this.nextHandAt = 0;
+    this._remotePrev = null;
+    this.lastAction = {};
+    this.turnStart = Date.now();
+    this.tickLeft = 0;
+
+    if (this.game && this.phase === 'playing') {
+      // 本地镜像 game 已是「我=0」的同构状态，直接接着跑，无需重建引擎
+      this.phase = 'playing';
+    } else {
+      // 等待室丢权威：清局回等待室，由新权威决定何时开下一局
+      this.phase = 'waiting';
+      this.game = null;
+      this.bots = 0;
+      this.ready = false;
+      this._buildWaitSeats();
+    }
+    this.router.toast('房主已离场，由你接替主持本桌');
+    // 立刻广播一张权威状态，别让其他好友端等下一轮 poll 才恢复
+    this._later(() => this._pollFriend().catch(e => console.error('[table] 接管后广播失败', e && e.message)), 0);
+  },
+  /** 广播侧：本地镜像座位 → 房间座位（快照 / legal / 结算单 / 等待室机器人位） */
+  _hostSnapshot(raw) { return hostMirror.toRoomSnapshot(raw, this._hostSeatMap); },
+  _hostLegal(legal) { return hostMirror.toRoomLegal(legal, this._hostSeatMap); },
+  _hostSummaryBySeat(sum) { return hostMirror.toRoomSummaryBySeat(sum, this._hostSeatMap); },
+  _hostWaitState(wst) { return hostMirror.toRoomWaitState(wst, this._hostSeatMap); },
+  /** SNG 名次/涨盲随权威一起迁移（否则接管后名次表清零、盲注从 10/20 重来） */
+  _hostSngState() {
+    if (!this.sngMode) return null;
+    return {
+      places: hostMirror.toRoomSngPlaces(this.sngPlaces, this._hostSeatMap),
+      nextPlace: this.sngNextPlace,
+      blindLevel: this.sngBlindLevel,
+      blindLeftMs: this.blindSec > 0
+        ? Math.max(0, (this.sngBlindAt || 0) + this.blindSec * 1000 - Date.now()) : 0,
+      capped: !!this.sngBlindCapped
+    };
+  },
+  _applyHostSngState(st, map) {
+    if (!this.sngMode || !st) return;
+    this.sngPlaces = hostMirror.toLocalSngPlaces(st.places || {}, map);
+    if (Number(st.nextPlace) > 0) this.sngNextPlace = Number(st.nextPlace);
+    this.sngBlindLevel = Math.max(0, Number(st.blindLevel) || 0);
+    this.bb = sngBlindBb(this.sngBlindLevel);
+    this.sb = Math.round(this.bb / 2);
+    if (this.game) { this.game.sb = this.sb; this.game.bb = this.bb; }
+    const left = Math.max(0, Number(st.blindLeftMs) || 0);
+    this.sngBlindAt = this.blindSec > 0
+      ? Date.now() - (this.blindSec * 1000 - left) : Date.now();
+    this.sngBlindCapped = !!st.capped;
+    if (this.sngPlaces[0] != null) this.sngPlacement = this.sngPlaces[0];
   },
   async _pollFriend() {
     const rows = await roomSync.poll(this.room);
@@ -242,20 +400,18 @@ function install(TableScene) {
         }
       }
 
-      // 房主行存在性判定（M3 + 僵死检测）：host 行消失 → 房主已离开/解散，退房；
-      // 行在但心跳超时 → 走 _checkHostStale 的 30s 宽限；心跳在线 → lastSeqAt 刷新，
-      // 避免快照收敛后 seq 不变被误判成僵死。
-      const host = roomSync.hostRow(rows, this.roomOwnerUid);
-      if (!host) {
-        if (this.sawHost) {
-          this.sawHost = false;
-          this.router.toast('房主已离开，房间解散');
-          this.leaveRoom();
-        }
+      // 权威行存在性判定（M3 + 0.8.4 接管）：行消失 / 心跳过期都说明权威端
+      // 已不在，state 是最后一张快照、seq 永不再变。不能再直接退房——好友房
+      // 还有真人好友时要由服务端迁移权威继续打到整桌倒计时；纯 AI 桌才收尾。
+      // 心跳在线 → lastSeqAt 刷新，避免快照收敛后 seq 不变被误判成僵死。
+      const hostStatus = roomSync.hostStatus(rows, this.roomOwnerUid, now);
+      if (hostStatus !== 'online') {
+        this.sawHost = false;
+        await this._resolveHostLoss(rows, hostStatus, now);
         return;
       }
       this.sawHost = true;
-      if (roomSync.isOnline(host, now)) this.lastSeqAt = now;
+      this.lastSeqAt = now;
 
       const state = roomSync.hostStateOf(rows, this.roomOwnerUid);
       if (!state) { this._checkHostStale(now); return; }
@@ -263,6 +419,12 @@ function install(TableScene) {
       if (state.seq !== this.lastSeq) { this.lastSeq = state.seq; this.lastSeqAt = now; }
       this._checkHostStale(now);
 
+      // 旧版权威端（0.8.3）主动离场会广播 reason='host_left'：同样交给迁移决策，
+      // 有真人好友就接管、没有再收尾，不直接停在结算面板让画面静止。
+      if (state.kind === 'ended' && state.reason === 'host_left') {
+        await this._resolveHostLoss(rows, 'host_left', now);
+        return;
+      }
       // 结算态：房主广播 kind:'ended'，好友端切到结算面板（不调 leaveRoom，保留当前 game 显示）。
       if (state.kind === 'ended') {
         this.remoteMode = true;
@@ -340,6 +502,10 @@ function install(TableScene) {
         // （房主时钟与好友端不同步，不重打时间戳新条目不会闪）。loadSnapshot 生成全新
         // 对象数组，直接改 game.log 元素安全、不污染 prevLog。
         const prevLog = (this.game && Array.isArray(this.game.log)) ? this.game.log.slice() : [];
+        // 缓存与 loadSnapshot 同构的座位映射 + 赛制状态：0.8.4 接管权威时
+        // 旧房主行可能已被删除（快照随之消失），这两份本地缓存才是可靠来源。
+        this._mirrorSeatMap = hostMirror.buildSeatMap(state.snapshot, this.myRoomSeat);
+        this._mirrorSngState = state.sngState || null;
         this.game.loadSnapshot(state.snapshot, this.myRoomSeat, { legal: state.legal });
         this._markNewRemoteLog(prevLog);
         if (!prev || prev.handNo !== this.game.handNo || prev.street !== this.game.street) {
@@ -367,15 +533,18 @@ function install(TableScene) {
       return;
     }
 
-    // 房主端：把云端在线真人行同步到引擎 isHuman/name
+    // 权威端：把云端在线真人行同步到引擎 isHuman/name
     // （snapshot 只给真人下发底牌；AI 调度不碰真人座位）
+    // 0.8.4 接管端本地座位 ≠ 房间座位，行上的 seat 要经 _roomSeatToLocal 转换。
     const humanSeats = { 0: true };
     const names = { 0: this._myName() };
     rows.forEach(row => {
       const s = Number(row.seat);
-      if (s > 0 && s < this.seatCount && roomSync.isOnline(row, now)) {
-        humanSeats[s] = true;
-        names[s] = row.name || ('好友' + s);
+      if (s >= 0 && s < this.seatCount && roomSync.isOnline(row, now)) {
+        const local = this._roomSeatToLocal(s);
+        if (local <= 0) return;      // 0 = 我自己（本地座位），负 = 未知/空位
+        humanSeats[local] = true;
+        names[local] = row.name || ('好友' + s);
       }
     });
     if (!this.game) {
@@ -415,7 +584,9 @@ function install(TableScene) {
     // 用脏检查指纹（_lastPlayFp / _lastEndedFp / _lastWaitFp）避免 1.5s 轮询
     // 每帧空转写库——状态实质未变时跳过 publishState，省云端配额与 RTT。
     if (this.phase === 'playing' && this.game) {
-      const snapshot = this.game.snapshot({ showAll: !!this.game.result });
+      // 接管端广播前把本地压缩座位反映射回房间座位（其他好友按自己的
+      // myRoomSeat 重映射），legal/sngState 同理；本地脏检查仍用本地口径。
+      const snapshot = this._hostSnapshot(this.game.snapshot({ showAll: !!this.game.result }));
       const legal = this.game.actionSeat >= 0 ? this.game.legalActions(this.game.actionSeat) : null;
       const legalFp = legal ? [legal.seat, legal.toCall, legal.canRaise, legal.canAllIn, legal.minRaiseTo, legal.maxRaiseTo].join(':') : '';
       // turnDeadline：好友端用它做倒计时。0=无（结算态 / 行动者为 bot 时无意义）。
@@ -453,16 +624,16 @@ function install(TableScene) {
       if (this._lastPlayFp !== fp) {
         this._lastPlayFp = fp;
         roomSync.publishState(this.room, {
-          kind: 'playing', snapshot, legal, seq: this._nextSeq(),
+          kind: 'playing', snapshot, legal: this._hostLegal(legal), seq: this._nextSeq(),
           maxSeats: this.seatCount, turnDeadline, roomEndAt: this.roomEndAt || 0,
-          nextHandAt: this.nextHandAt || 0
+          nextHandAt: this.nextHandAt || 0, sngState: this._hostSngState()
         }).catch(e => console.error('[table] 广播失败', e && e.message));
       }
     } else if (this.phase === 'result') {
       // 结算态广播：好友端据此切到结算面板。summary 变化（_onMatchEnd 刚生成）才发。
       const summary = this.summary || this._buildSummary();
-      // 按房间座位号的结算单（好友端优先用自己那份，不再误用房主 summary）
-      const summaryBySeat = this._buildSummaryBySeat();
+      // 按房间座位号的结算单（好友端优先用自己那份，不再误用权威端 summary）
+      const summaryBySeat = this._hostSummaryBySeat(this._buildSummaryBySeat());
       const efp = JSON.stringify({ summary, summaryBySeat });
       if (this._lastEndedFp !== efp) {
         this._lastEndedFp = efp;
@@ -475,7 +646,8 @@ function install(TableScene) {
     } else {
       // 等待室：机器人座位来自本地 _waitState（与 _buildWaitSeats 同源），真人身位
       // 由 buildWaitLayout 合并；readySeats 合并到 waitSeats 供渲染层标「已准备」。
-      const wst = this._waitState();
+      // 接管端把机器人本地座位反映射成房间座位后再广播/合并。
+      const wst = this._hostWaitState(this._waitState());
       // roomEndAt 入等待室指纹：限时到点变化（建房时设的时长）也让好友端同步。
       const wfp = wst.seats.map(s => s.seat + ':' + s.name).join('|') + '#' + wst.maxSeats + '#' + wst.bots + '#' + (this.roomEndAt || 0);
       if (this._lastWaitFp !== wfp) {
@@ -483,7 +655,7 @@ function install(TableScene) {
         roomSync.publishState(this.room, Object.assign({ roomEndAt: this.roomEndAt || 0 }, wst))
           .catch(e => console.error('[table] 广播失败', e && e.message));
       }
-      this.waitSeats = roomSync.buildWaitLayout(rows, wst, this.seatCount, 0, now, this.roomOwnerUid);
+      this.waitSeats = roomSync.buildWaitLayout(rows, wst, this.seatCount, this.myRoomSeat, now, this.roomOwnerUid);
       // readySeats 只标真人（机器人 ready 显示由渲染层 isBot 处理，不污染 readySeats 语义）。
       const readyMap = roomSync.readySeats(rows, this._nextHandNo(), now);
       this.waitSeats.forEach(s => {
@@ -500,13 +672,16 @@ function install(TableScene) {
     }
   },
   /**
-   * 房间座位号 → 房主本地引擎座位号。
-   * 房主即房间 owner（myRoomSeat=0），建局时直接按房间座位号建 0..seatCount-1，
-   * 故两者恒等；不可按「真人行数量」压缩，否则有机器人占座时会错位。
+   * 房间座位号 → 权威端本地引擎座位号。
+   * 原生房主（myRoomSeat=0）建局时按房间座位号建 0..seatCount-1，两者恒等；
+   * 0.8.4 接管端本地是「我=0、其余按房间座位升序压缩」的镜像重映射，
+   * 必须走 _hostSeatMap 的 roomToLocal，否则动作会被打到错误的座位上。
+   * 不可按「真人行数量」另算一套，否则有机器人占座时与 loadSnapshot 分叉。
    */
   _roomSeatToLocal(roomSeat) {
     const s = Number(roomSeat);
-    return s >= 0 && s < this.seatCount ? s : -1;
+    if (s < 0 || s >= this.seatCount) return -1;
+    return this._hostSeatMap ? hostMirror.toLocalSeat(s, this._hostSeatMap) : s;
   },
   /**
    * 按房间座位号构造结算单（房主端广播用）。
@@ -627,6 +802,9 @@ function install(TableScene) {
     // 闸门，「离开房间」确认框会无限重弹、永远退不出去（离房链是 back 里套 back）。
     this.leaving = true;
     this._clearTimers();
+    // 0.8.4：不再广播 ended(host_left)。权威端离场后由好友端在下一轮 poll 触发
+    // poker_handover_host：有在线真人好友就迁移权威继续打到整桌倒计时，纯 AI 桌
+    // 才结束整桌。提前广播「已结束」会让好友端直接退房，与迁移语义冲突。
     try { await roomSync.leave(this.room); } catch (e) { console.error('[table] 离房失败', e && e.message); }
     this._exitToHome();
   },

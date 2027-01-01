@@ -460,7 +460,7 @@ ok(hostT.remoteTurn === null, '超时代打后重置计时');
 hostT.remoteTurn = null;
 ok(hostT.remoteTurn === null, '非远端好友回合不保留远端计时');
 
-// 好友端：房主 seq 长时间不动 → 主动退房
+// 好友端：权威端 seq 长时间不动 → 交给迁移决策（0.8.4：好友房接管、纯 AI 桌才收尾）
 const guestT = mgr.push(TableScene, { mode: 'ai', max: 4 });
 guestT.mode = 'friend';
 guestT.host = false;
@@ -468,9 +468,18 @@ guestT.destroyed = false;
 guestT.lastSeqAt = Date.now() - (roomSyncMod.SYNC.HOST_STALE_EXIT_MS + 1000);
 let leftRoom = false;
 guestT.leaveRoom = () => { leftRoom = true; };
+let resolveCalled = false;
+guestT._resolveHostLoss = function () {
+  resolveCalled = true;
+  this._endOnHostLost('房主已离线，房间已结束');
+};
 guestT._checkHostStale(Date.now());
-ok(leftRoom === true, '房主状态超过阈值不更新时好友端主动退房');
-ok(guestT.hostStaleLeft === true, '退房后打上 stale 标记，不重复触发');
+ok(resolveCalled === true, '权威端长期不动时走 _resolveHostLoss 迁移决策（不再直接退房）');
+ok(leftRoom === true, '纯 AI 桌（无真人好友）房主离桌即收尾');
+ok(guestT.hostStaleLeft === true, '收尾后打上 stale 标记，不重复触发');
+const fsrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'src', 'scenes', 'table-friend-sync.js'), 'utf8');
+ok(/_resolveHostLoss\(null, 'stale', now\)/.test(fsrc),
+  '僵死兜底与 hostStatus 异常共用同一迁移决策入口');
 
 const guestT2 = mgr.push(TableScene, { mode: 'ai', max: 4 });
 guestT2.mode = 'friend';
@@ -2472,9 +2481,9 @@ pollT._pollFriend().then(async () => {
     const modules = ['src/scenes/table-constants.js', 'src/scenes/table-friend-sync.js',
       'src/scenes/table-sng.js', 'src/scenes/table-ui-actions.js',
       'src/ui/table-layout.js', 'src/ui/table-settlement.js', 'src/ui/table-log.js',
-      'src/ui/table-overlays.js'];
+      'src/ui/table-overlays.js', 'logic/utils/host-mirror.js'];
     ok(modules.every(m => fsS.existsSync(pathS.join(root, m)) && packSrc.indexOf("'" + m + "'") >= 0),
-      '模块化：8 个新子模块存在且均列入 pack.js 必需文件清单');
+      '模块化：9 个子模块存在且均列入 pack.js 必需文件清单');
     const settle = require('../src/ui/table-settlement');
     const logMod = require('../src/ui/table-log');
     const layoutMod = require('../src/ui/table-layout');

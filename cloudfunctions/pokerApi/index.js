@@ -5,7 +5,7 @@
  *   - action = 'login' / 'whoami'：返回调用方 openid（跨账号环境共享下取 FROM_OPENID）
  *   - action = 'db'：给客户端 cloud.js 的轻量查询构造器用（select/insert/update/delete），
  *                    服务端强制 owner_id = 调用方 openid，并复刻 004 触发器（is_host 由房间 owner 决定）
- *   - action = 'rpc'：复刻原 PostgreSQL 的 10 个 poker_* rpc（房卡/战绩/建房/复盘/房间保留）
+ *   - action = 'rpc'：复刻原 PostgreSQL 的 11 个 poker_* rpc（房卡/战绩/建房/复盘/房间保留/权威迁移）
  *
  * 集合：poker_profiles / poker_records / poker_rooms / poker_room_seats /
  *       poker_card_ledger / poker_hand_replays
@@ -393,6 +393,10 @@ async function rpcCreateRoom(uid, p) {
           owner_id: uid, room_no: roomNo, mode: 'friend',
           max_players: maxPlayers, duration_min: durationMin,
           game_mode: gameMode, blind_up_sec: blindUpSec,
+          // 0.8.4 权威端可迁移：host_uid 是「当前发牌/广播权威」，初始 = owner；
+          // 房主离场后由 poker_handover_host 事务化改写给在线真人好友。
+          // owner_id 仍是房卡/关房/复盘的归属，两者分离。
+          host_uid: uid, host_handover_at: null,
           status: 'active', created_at: nowIso(), expires_at: null, last_hand_at: null
         };
         await t.collection(C.profile).doc(profile._id).update({ data: { room_cards: next } });
@@ -417,11 +421,85 @@ async function rpcCreateRoom(uid, p) {
   return { ok: false, reason: '房间号生成失败，请重试' };
 }
 
+/**
+ * 0.8.4 权威端迁移（用户反馈「好友房房主离桌就卡住，要打到整桌倒计时」）。
+ *
+ * 语义：poker_rooms.owner_id 是房间归属（房卡/关房/复盘），host_uid 才是
+ * 「当前发牌 + 广播快照的权威端」。房主掉线/离场后，只要
+ *   ① 房间仍在整桌倒计时内（限时房 created_at+duration_min；不限时房 24h TTL）
+ *   ② 除当前权威外还有在线真人好友（纯 AI 桌/单人房不满足 → 客户端按旧口径收尾）
+ * 就把 host_uid 事务化 CAS 给「在线真人中座位号最小」的那位，由他接管牌局。
+ * 选举规则放在服务端且确定性：多个好友同时发起时只有当选者能改成功，
+ * 其它端拿到 already_handed / not_elected 后按返回的 host_uid 继续镜像。
+ *
+ * 并发正确性：事务内重读房间行比对 host_uid 仍等于预读值，避免预读与事务之间
+ * 已被别人接管造成二次改写；事务内不支持 .where()，全部按确定性 _id 读写。
+ */
+async function rpcHandoverHost(uid, p) {
+  if (!uid) return { ok: false, reason: '未登录' };
+  const roomNo = p && p.p_room;
+  const room = await findOne(C.room, { room_no: roomNo, status: 'active' });
+  if (!room) return { ok: false, reason: 'room_gone' };
+  const hostUid = room.host_uid || room.owner_id;
+
+  // 整桌倒计时：限时房按建房时刻 + duration_min；不限时房按 24h TTL（与
+  // auth.roomExpired 同口径），避免权威反复迁移把房间挂成永生房。
+  const created = Date.parse(room.created_at || '') || 0;
+  const dur = (Number(room.duration_min) || 0) * 60000;
+  const endAt = created ? created + (dur || 24 * 3600 * 1000) : 0;
+  if (endAt && Date.now() >= endAt) {
+    return { ok: false, reason: 'room_expired', host_uid: hostUid, room_end_at: endAt };
+  }
+
+  const seats = await getAll(C.seat, { room_no: roomNo });
+  const now = Date.now();
+  // 与客户端 roomSync.isOnline 同口径（OFFLINE_MS=15s）
+  const fresh = r => {
+    const t = r && r.heartbeat_at && Date.parse(r.heartbeat_at);
+    return !!t && (now - t) <= 15000;
+  };
+  const hostRow = seats.filter(r => r.owner_id === hostUid)[0];
+  if (hostRow && fresh(hostRow)) {
+    return { ok: false, reason: 'host_alive', host_uid: hostUid, room_end_at: endAt };
+  }
+
+  // 在线真人好友（不含当前权威），按座位升序 + uid 兜底，确定性选出唯一接管者
+  const others = seats
+    .filter(r => r.owner_id !== hostUid && fresh(r) && Number(r.seat) >= 0)
+    .sort((a, b) => (Number(a.seat) - Number(b.seat)) ||
+      String(a.owner_id).localeCompare(String(b.owner_id)));
+  if (!others.length) {
+    // 纯 AI 对战房（房主 + 机器人，无真人好友）：房主离桌即结束整桌，客户端收尾
+    return { ok: false, reason: 'no_friend', host_uid: hostUid, room_end_at: endAt };
+  }
+  const elected = others[0];
+  if (elected.owner_id !== uid) {
+    return { ok: false, reason: 'not_elected', host_uid: hostUid,
+      next_host_uid: elected.owner_id, room_end_at: endAt };
+  }
+
+  return runTx(async t => {
+    const cur = await txnGet(t, C.room, room._id);
+    if (!cur || cur.status !== 'active') throw bizFail({ ok: false, reason: 'room_gone' });
+    const curHost = cur.host_uid || cur.owner_id;
+    if (curHost !== hostUid) {
+      return { ok: false, reason: 'already_handed', host_uid: curHost, room_end_at: endAt };
+    }
+    await t.collection(C.room).doc(room._id)
+      .update({ data: { host_uid: uid, host_handover_at: nowIso() } });
+    return { ok: true, host_uid: uid, room_end_at: endAt };
+  });
+}
+
 async function rpcCloseRoom(uid, p) {
   if (!uid) return { ok: false, reason: '未登录' };
   const roomNo = p && p.p_room;
-  const room = await findOne(C.room, { room_no: roomNo, owner_id: uid });
-  if (!room) return { ok: false, reason: '无权限' };
+  // 0.8.4：接管后的权威端（host_uid）也要能在整桌倒计时到点时关房；
+  // owner_id 仍保留房卡/复盘归属，故这里按「owner 或当前权威」放行。
+  const room = await findOne(C.room, { room_no: roomNo });
+  if (!room || (room.owner_id !== uid && (room.host_uid || room.owner_id) !== uid)) {
+    return { ok: false, reason: '无权限' };
+  }
   let has = !!room.last_hand_at;
   if (!has) {
     has = !!(await findOne(C.replay, { room_no: roomNo }));
@@ -450,14 +528,18 @@ async function rpcSaveHandReplay(uid, p) {
   const roomNo = p && p.p_room;
   const handNo = Number(p && p.p_hand) || 0;
   const payload = (p && p.p_payload) || {};
-  const room = await findOne(C.room, { room_no: roomNo, owner_id: uid });
-  if (!room) return { ok: false, reason: '无权限' };
+  // 0.8.4：接管后的权威端也要能存云端复盘；但复盘归属仍记房间 owner，
+  // 房主在「我的房间」里能看到接管期间打完的手数。
+  const room = await findOne(C.room, { room_no: roomNo });
+  if (!room || (room.owner_id !== uid && (room.host_uid || room.owner_id) !== uid)) {
+    return { ok: false, reason: '无权限' };
+  }
   const existing = await findOne(C.replay, { room_no: roomNo, hand_no: handNo });
   if (existing) {
     await db.collection(C.replay).doc(existing._id).update({ data: { payload, created_at: nowIso() } });
   } else {
     await db.collection(C.replay).add({
-      data: { owner_id: uid, room_no: roomNo, hand_no: handNo, payload, created_at: nowIso() }
+      data: { owner_id: room.owner_id, room_no: roomNo, hand_no: handNo, payload, created_at: nowIso() }
     });
   }
   if (!room.last_hand_at) {
@@ -510,7 +592,8 @@ const RPC = {
   'poker_list_my_rooms': (uid) => rpcListMyRooms(uid),
   'poker_save_hand_replay': rpcSaveHandReplay,
   'poker_list_room_replays': rpcListRoomReplays,
-  'poker_purge_room': rpcPurgeRoom
+  'poker_purge_room': rpcPurgeRoom,
+  'poker_handover_host': rpcHandoverHost
 };
 
 /* ---------------- db 查询分发 ---------------- */
@@ -526,7 +609,9 @@ function pick(obj, keys) {
 async function enforceSeatHost(uid, roomNo, patch) {
   const room = roomNo ? await findOne(C.room, { room_no: roomNo }) : null;
   const active = room && room.status !== 'closed';
-  patch.is_host = !!(active && room.owner_id === uid);
+  // 0.8.4：is_host 跟随当前权威端 host_uid（房主离场后迁移给好友），
+  // 与 migrations/006 的触发器口径一致；旧房无 host_uid 时回落 owner_id。
+  patch.is_host = !!(active && (room.host_uid || room.owner_id) === uid);
   return patch;
 }
 

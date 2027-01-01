@@ -69,7 +69,13 @@ function install(TableScene) {
         recorded++;
         if (this._restoringSng) return;   // 恢复期间静默记账：不播音效/不弹 toast（forEach 回调返回）
         sfx.play('eliminate');
-        this.router.toast((p.name || ('座位' + p.seat)) + ' 被淘汰（第' + place + '名）');
+        // 0.8.4：权威端被淘汰后仍建议留桌主持，但离场不再等于结束整桌——
+        // 有在线真人好友时由服务端迁移权威继续打到倒计时（纯 AI 桌才收尾）。
+        if (this.host && p.seat === 0) {
+          this.router.toast('你已被淘汰（第' + place + '名）· 请留桌主持，离场交由好友接替');
+        } else {
+          this.router.toast((p.name || ('座位' + p.seat)) + ' 被淘汰（第' + place + '名）');
+        }
       }
     });
     return recorded;

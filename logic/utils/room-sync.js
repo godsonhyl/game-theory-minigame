@@ -14,14 +14,15 @@
  * 降级：云端表不可用（旧应用未建表 / 网络异常）时全部调用静默失败，
  * 上层回退到「本地引擎模拟」，不影响界面。
  *
- * 房主权威（M3，2026-12-30 全量 review）：is_host 是座位行上的客户端可写列，
- * 好友可随 join 伪写 is_host:true 冒充房主广播。权威口径改为双保险：
- *   ① 服务端（migrations/004-room-seat-host-guard.sql）BEFORE 触发器按
- *      poker_rooms.owner_id 强制改写 NEW.is_host——房主本人写为 true、好友写
- *      一律覆盖为 false，伪造在落库前即被消除；
- *   ② 客户端 hostRow(rows, hostUid) 接受房间真实 owner uid（table.js 经
- *      auth.findRoom 取 poker_rooms.owner_id），按行 owner_id 精确匹配定位
- *      房主行，不信任行内 is_host。详见 hostRow 注释。
+ * 房主权威（M3，2026-12-30 全量 review；0.8.4 权威可迁移）：is_host 是座位行
+ * 上的客户端可写列，好友可随 join 伪写 is_host:true 冒充房主广播。权威口径双保险：
+ *   ① 服务端（migrations/004 + 006）BEFORE 触发器按
+ *      COALESCE(poker_rooms.host_uid, owner_id) 强制改写 NEW.is_host；
+ *      0.8.4 起 host_uid 是当前发牌/广播权威，房主离场后由
+ *      poker_handover_host 事务化迁移给在线真人好友，owner_id 仍是房间归属；
+ *   ② 客户端 hostRow(rows, hostUid) 接受房间当前权威 uid（table.js 经
+ *      auth.findRoom 取 room.host_uid || room.owner_id），按行 owner_id 精确匹配
+ *      定位权威行，不信任行内 is_host。详见 hostRow 注释。
  *
  * ⚠️ 已知边界（hideHoles，评审 2026-10-15 议定封存）：state 里的 snapshot 含
  * 真人底牌（同房好友可读库看到）。评估过「广播前掩码底牌」的方案，不可行——
@@ -161,9 +162,21 @@ function pushAction(roomNo, action) {
   });
 }
 
-/** 房主广播房间公开状态（写在自己行的 state 字段） */
+/** 房主（当前权威端）广播房间公开状态（写在自己行的 state 字段） */
 function publishState(roomNo, state) {
   return upsertMe(roomNo, { state: state || null });
+}
+
+/**
+ * 权威端迁移（0.8.4）：当前权威掉线/离场且好友房仍在整桌倒计时内、还有在线
+ * 真人好友时，服务端把 poker_rooms.host_uid 事务化 CAS 给当选好友。
+ * 返回 { ok, host_uid, reason?, room_end_at? }；网络错误抛给上层重试。
+ * 只在「权威异常」时调用，稳态零额外云调用。
+ */
+async function handoverHost(roomNo) {
+  const r = await cloud.database.rpc('poker_handover_host', { p_room: roomNo });
+  if (r && r.error) throw new Error(r.error.message || '权威迁移失败');
+  return (r && r.data) || null;
 }
 
 /** 好友标记「准备就绪」：存下一手手数，跨手天然自清理 */
@@ -215,15 +228,16 @@ function activeSeats(rows, nowMs) {
 /**
  * 找房主行（M3，2026-12-30 全量 review：is_host 客户端可写 → 伪造房主广播）。
  *
- * 权威口径：房主身份的唯一权威是 **poker_rooms.owner_id**（服务端 auth.uid()
- * 写入，客户端伪造不了）。好友行的 is_host 列只是显示/兼容提示—— gin 表
+ * 权威口径：房主身份的唯一权威是 **服务端写入的 poker_rooms 权威字段**
+ * （0.8.4 起 = host_uid || owner_id，见 poker_handover_host；客户端伪造不了）。
+ * 好友行的 is_host 列只是显示/兼容提示—— gin 表
  * status='active' 的行允许任何登录用户插入/更新自己的座位行，is_host 是行上
  * 的普通布尔列，好友完全可以随 join 写 is_host:true 伪冒房主，从而把自己的
  * state 广播给你（旧实现按「第一条 is_host 行」取房主，谁的行排前面谁的
  * 快照被当真，牌局可被劫持）。
  *
- * 调用约定：table.js 侧 bootstrapSync 查到房间真实 owner（auth.findRoom
- * .owner_id）后会把它存为页面的 roomOwnerUid，pollOnce 一律以它调本函数；
+ * 调用约定：table.js 侧 _enterFriend 查到房间当前权威 uid（auth.findRoom
+ * .host_uid || .owner_id）后存为页面的 roomOwnerUid，poll 一律以它调本函数；
  * 传了 hostUid 就只认 owner_id 与之**精确匹配**的那一行，忽略任何伪造
  * is_host 的行（匹配行即使 is_host=false 的旧数据也按 owner 选中）。
  * 不传 hostUid（未取到房间行 / 单测 / 降级路径）时回退旧口径「第一条
@@ -248,6 +262,21 @@ function hostRow(rows, hostUid) {
 function hostStateOf(rows, hostUid) {
   const h = hostRow(rows, hostUid);
   return (h && h.state) || null;
+}
+
+/**
+ * 房主权威端存活状态（M4，2027-01-01 用户反馈「房主被淘汰或离开，牌局就卡住」）。
+ *   'online'  行在且心跳新鲜 → 正常镜像
+ *   'offline' 行在但心跳超过 OFFLINE_MS → 房主进程已不在（被系统回收/断网），
+ *             它那行 state 是最后一张 playing 快照，seq 永远不会再变；
+ *             好友端若还按 seq 收敛就一直停在旧画面，必须立即结束房间
+ *   'missing' 房主行已删除（主动离房/解散）
+ * hostRow 只按 owner_id 定位、不过滤在线，故必须用本函数补上在线判定。
+ */
+function hostStatus(rows, hostUid, nowMs) {
+  const h = hostRow(rows, hostUid);
+  if (!h) return 'missing';
+  return isOnline(h, nowMs || Date.now()) ? 'online' : 'offline';
 }
 
 /**
@@ -349,6 +378,6 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
 
 module.exports = {
   T_SEATS, SYNC, configure,
-  join, moveSeat, heartbeat, leave, pushAction, publishState, markReadyRow, poll,
-  isOnline, activeSeats, hostRow, hostStateOf, pendingActions, readySeats, buildWaitLayout
+  join, moveSeat, heartbeat, leave, pushAction, publishState, handoverHost, markReadyRow, poll,
+  isOnline, activeSeats, hostRow, hostStateOf, hostStatus, pendingActions, readySeats, buildWaitLayout
 };
