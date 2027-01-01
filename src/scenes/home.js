@@ -31,6 +31,11 @@ class HomeScene extends Scene {
     this._loadRooms();
   }
 
+  /** 切后台回前台：与从子场景返回同样刷新进度、复盘数与我的房间列表 */
+  onShow() {
+    this.onResume();
+  }
+
   /**
    * 首页是逐帧重绘的，wx.getStorageSync 是同步调用的本地 IO：
    * 放在 draw 里等于每帧读一次存储（小白条卡顿的来源）。缓存到生命周期钩子里，

@@ -184,16 +184,29 @@ function renderLog(g, scene) {
   });
 }
 
-/** 只算折几行（不画）：给日志面板定高度用 */
+/**
+ * 只算折几行（不画）：给日志面板定高度用。
+ * 每帧对最近 3 条逐字符 measureText 是热路径，按 文本/字号/宽度 记忆化；
+ * 字体族固定 theme.font.family，故不入 key。上限 600 条，够了就清空防内存增长。
+ */
+const wrapRowsCache = new Map();
+const WRAP_CACHE_MAX = 600;
+
 function wrapRows(g, str, size, maxWidth) {
+  const s = String(str);
+  const key = s + '\u0000' + size + '\u0000' + maxWidth;
+  const hit = wrapRowsCache.get(key);
+  if (hit !== undefined) return hit;
   g.save();
   g.font = `400 ${size}px ${theme.font.family}`;
   let n = 1, line = '';
-  Array.from(String(str)).forEach(ch => {
+  Array.from(s).forEach(ch => {
     const next = line + ch;
     if (g.measureText(next).width > maxWidth && line) { n++; line = ch; } else { line = next; }
   });
   g.restore();
+  if (wrapRowsCache.size >= WRAP_CACHE_MAX) wrapRowsCache.clear();
+  wrapRowsCache.set(key, n);
   return n;
 }
 

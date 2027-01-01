@@ -8,6 +8,9 @@
 const env = require('./env');
 const theme = require('./theme');
 
+/** 连续帧异常阈值：超过即退回首页重置现场，避免每帧刷屏或永久黑屏 */
+const MAX_FRAME_ERRORS = 3;
+
 class Scene {
   constructor(router) {
     this.router = router;
@@ -35,6 +38,7 @@ class SceneManager {
     // 下一帧 loop 检测到后把 lastTs 重置为当前 now，使 dt 从 0 开始，
     // 避免切后台期间累积的大 ts 差被 dt clamp 0.05 截断后仍然跳帧。
     this._resetClock = false;
+    this.errorStreak = 0;
     this.toastText = '';
     this.toastUntil = 0;
     this.shared = (options && options.shared) || {};
@@ -131,28 +135,63 @@ class SceneManager {
       }
       const dt = Math.min(0.05, Math.max(0, (now - this.lastTs) / 1000));
       this.lastTs = now;
-      this.step(dt);
+      try {
+        this.step(dt);
+      } catch (e) {
+        this._onFrameError(e);
+      }
       schedule(loop);
     };
     schedule(loop);
+  }
+
+  /** 单帧异常隔离：记录日志并保持主循环存活；连续异常超限退回首页 */
+  _onFrameError(e) {
+    this.errorStreak = (this.errorStreak || 0) + 1;
+    env.logRuntimeError('frame #' + this.errorStreak, e);
+    if (this.errorStreak < MAX_FRAME_ERRORS) return;
+    this.errorStreak = 0;
+    try {
+      const { HomeScene } = require('../scenes/home');
+      this.reLaunch(HomeScene);
+      this.toast('牌局异常，已返回首页');
+    } catch (resetErr) {
+      env.logRuntimeError('recover-home', resetErr);
+    }
+  }
+
+  /** 切后台回前台：复位时钟并唤醒当前场景做一次主动刷新（如好友房立即同步） */
+  onShow() {
+    this._resetClock = true;
+    const scene = this.current();
+    if (scene && typeof scene.onShow === 'function') {
+      try { scene.onShow(); } catch (e) { env.logRuntimeError('onShow', e); }
+    }
   }
 
   stop() {
     this.running = false;
   }
 
-  /** 单帧推进（单测可直接调用） */
+  /** 单帧推进（异常在帧内隔离，主循环不会因一次抛错中断；单测可直接调用） */
   step(dt) {
     this.input.resetHits();
     const scene = this.current();
-    if (scene) {
+    if (!scene) return;
+    let began = false;
+    try {
       if (typeof scene.update === 'function') scene.update(dt || 0);
       const g = this.view.beginFrame();
+      began = !!g;
       if (g) {
         if (typeof scene.draw === 'function') scene.draw(g);
         this._drawToast(g);
       }
-      this.view.endFrame();
+      this.errorStreak = 0;
+    } catch (e) {
+      this._onFrameError(e);
+    } finally {
+      if (began) this.view.endFrame();
     }
   }
 

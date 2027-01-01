@@ -140,6 +140,11 @@ function install(TableScene) {
     this.syncErrors = 0;
     this._syncStep();
   },
+  /** 切后台回前台：只主动补拉一次云端状态，不调用 _syncStep（避免与挂起的旧定时器形成双轮询循环） */
+  onShow() {
+    if (this.destroyed || !this.syncTimer) return;
+    this._pollFriend().catch(e => console.error('[table] 回前台同步失败', e && e.message));
+  },
   /**
    * 好友房的轮询节奏（自适应档位）。
    * 固定 1500ms 的老做法会整段错过 1.4s 的动作脉冲高亮，而一直 600ms 又把云调用

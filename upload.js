@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.7.0',
-  desc: '结构重构：table.js / table-render.js 按职责拆分为 8 个子模块，行为不变',
+  version: '0.7.1',
+  desc: 'P0 稳定性加固：主循环异常隔离、触摸取消/多指保护、回前台同步与日志测量缓存',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

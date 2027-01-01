@@ -58,6 +58,8 @@
 26. **渲染热路径不重复造对象**：牌桌底径向渐变用 `table-layout.js` 的 `feltGradient(g)`（WeakMap 按 ctx 缓存，`createRadialGradient` 只在首帧调一次；拿不到渐变时退纯色 `C.felt` 兜底）；结算单昵称截断用 `fitText`（按 文案/字号/字重/宽度 记忆化 `measureText`）。新增每帧绘制逻辑时别在 render 里直接 `measureText` 或重建渐变。
 27. **table 与 table-render 的模块化分工（0.7 拆分）**：`src/scenes/table.js` 只留 `TableScene` 主类（开局/发牌/行动/加注/AI 调度/主循环，约 1280 行），末尾按 `install(TableScene)` 挂载三个 prototype 注入模块：`table-friend-sync.js`（好友房云同步/等待室/房间生命周期）、`table-sng.js`（淘汰名次/涨盲封顶/局级收尾）、`table-ui-actions.js`（读数卡/教练/菜单/聊天/分享）；共享常量 `BOT_NAMES/TICK_MAX/SNG_BLIND_SEC/HAND_END_DELAY_MS` 集中在 `table-constants.js`，子模块**禁止** require `table.js`（避免循环依赖），统一通过 `this.xxx` 调其它方法。`src/ui/table-render.js` 只留 `renderTable/renderGame/renderActionBar/renderRaisePanel/renderWaiting` 与聚合导出，几何常量和缓存工具在 `table-layout.js`，结算单在 `table-settlement.js`，动作标签/底池/日志在 `table-log.js`，教练卡/读数卡/详情弹层在 `table-overlays.js`；对外仍以 `table-render.js` 的原导出清单为准（聚合重导出同一函数引用，不改调用方）。新增任何子模块都要同步 `pack.js` 的 `required` 清单（否则打包缺文件），并留意 `tests/test-room-sync.js` 的 M3 静态接线守卫与 `tests/test-minigame-runtime.js` 的 `sfx.play` 字面量扫描已覆盖全部 `table*.js`。
 
+28. **P0 运行时加固（0.7.1）**：`SceneManager.step()` 在帧内 try/catch 隔离 `update/draw` 异常（`start()` 的 loop 再兜一层），`_onFrameError()` 调 `env.logRuntimeError()`（console + `wx.getRealtimeLogManager().error`）并在连续 `MAX_FRAME_ERRORS=3` 帧异常时 `reLaunch(HomeScene)` + toast，避免一帧抛错永久卡死；`main.start()` 注册 `wx.onError` / `onUnhandledRejection` 走同一入口。输入 `InputManager` 绑 `wx.onTouchCancel`、按 `identifier` 记录 `activeId`，多指时忽略第二指按下与非首指抬手，手势取消清 `start/activeId`。切后台回前台由 `main` 的 `wx.onShow` → `SceneManager.onShow()`（复位时钟 + 调当前场景 `onShow`，异常隔离）：`HomeScene.onShow` 刷新本地数据与房间列表；`TableScene.onShow`（`table-friend-sync.js`）只补拉一次 `_pollFriend()`，**不要调 `_syncStep()`**（会与被系统挂起的旧 timer 形成双轮询循环）。`table-log.js` 的 `wrapRows` 按 文本/字号/宽度 记忆化（上限 600 清空）；新增每帧 `measureText` 时照此缓存。
+
 ## 常用命令
 
 ```bash
@@ -67,7 +69,7 @@ npm run test:runtime     # 小游戏运行时与牌桌行为（mock wx + mock Ca
 npm run test:opponents   # 对手读数统计（opponent-stats 23 项）
 npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 14 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
-npm run pack             # 生成 dist/game-theory-minigame-0.7.0.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.7.1.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

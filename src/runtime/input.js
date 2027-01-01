@@ -15,12 +15,18 @@ const env = require('./env');
 /** 长按阈值（ms） */
 const LONG_PRESS_MS = 450;
 
+/** 触摸点标识：老基础库 / 单测可能不带 identifier，统一回退 null */
+function touchId(t) {
+  return t && t.identifier !== undefined && t.identifier !== null ? t.identifier : null;
+}
+
 class InputManager {
   constructor(view) {
     this.view = view;
     this.hits = [];
     this.start = null;
     this.startAt = 0;
+    this.activeId = null;
     this.handlers = [];
     this.bind();
   }
@@ -45,6 +51,8 @@ class InputManager {
       wx.onTouchStart(evt => this.onTouchStart(evt));
       wx.onTouchEnd(evt => this.onTouchEnd(evt));
     }
+    // 系统手势/来电打断时会发 touchcancel；不清 start 会让下一次抬手误判为点击或长按
+    if (wx && wx.onTouchCancel) wx.onTouchCancel(() => this.onTouchCancel());
     // 开发者工具桌面模拟：部分版本通过 canvas 的鼠标事件回传
     if (this.view.canvas && this.view.canvas.addEventListener) {
       this.view.canvas.addEventListener('mousedown', e => {
@@ -53,26 +61,49 @@ class InputManager {
     }
   }
 
+  /** 取发起触摸的那根手指；多指场景下非首指抬起直接忽略 */
+  _touchOf(evt) {
+    if (!evt) return null;
+    const list = evt.changedTouches && evt.changedTouches.length
+      ? evt.changedTouches : (evt.touches || []);
+    if (!list.length) return null;
+    if (this.activeId !== null) {
+      for (let i = 0; i < list.length; i++) {
+        if (touchId(list[i]) === this.activeId) return list[i];
+      }
+      return null;
+    }
+    return list[0];
+  }
+
   onTouchStart(evt) {
     const t = evt && (evt.changedTouches && evt.changedTouches[0] || evt.touches && evt.touches[0]);
-    if (!t) return;
+    if (!t || this.start) return;   // 已有在途触摸：忽略第二根手指，不覆盖起点
+    this.activeId = touchId(t);
     this.start = { x: t.clientX, y: t.clientY };
     this.startAt = Date.now();
     env.unlockAudio();
   }
 
   onTouchEnd(evt) {
-    const t = evt && evt.changedTouches && evt.changedTouches[0];
+    const t = this._touchOf(evt);
     if (!t || !this.start) return;
     const dx = t.clientX - this.start.x;
     const dy = t.clientY - this.start.y;
     const held = Date.now() - this.startAt;
     this.start = null;
+    this.activeId = null;
     if (dx * dx + dy * dy > 16 * 16) return;   // 滑动不触发点击
     if (held >= LONG_PRESS_MS) {
       if (this.press(t.clientX, t.clientY)) return;   // 长按优先命中带 onLongPress 的区域
     }
     this.tap(t.clientX, t.clientY);
+  }
+
+  /** 触摸被系统取消：复位在途状态，避免遗留起点污染后续手势 */
+  onTouchCancel() {
+    this.start = null;
+    this.activeId = null;
   }
 
   /** 窗口坐标点击 */

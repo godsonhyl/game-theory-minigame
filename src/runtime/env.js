@@ -196,6 +196,19 @@ function unlockAudio() {
   try { require('../../logic/utils/sfx').unlock(); } catch (e) { /* 静默降级 */ }
 }
 
+/** 统一记录运行时异常：控制台 + 微信实时日志（不可用时静默降级，绝不再抛出） */
+function logRuntimeError(tag, err) {
+  const msg = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+  console.error('[runtime] ' + tag, msg);
+  try {
+    const wx = getWx();
+    if (wx && wx.getRealtimeLogManager) {
+      const logger = wx.getRealtimeLogManager();
+      if (logger && typeof logger.error === 'function') logger.error('[runtime] ' + tag, msg);
+    }
+  } catch (e) { /* 实时日志不可用不影响主流程 */ }
+}
+
 module.exports = {
   DEFAULT_APPID,
   appState,
@@ -211,5 +224,6 @@ module.exports = {
   actionSheet,
   vibrate,
   setClipboard,
-  unlockAudio
+  unlockAudio,
+  logRuntimeError
 };

@@ -56,8 +56,15 @@ function start() {
 
   const wx = env.getWx();
   if (wx) {
-    // 切后台/回前台：置复位标记，下一帧 loop 重置 lastTs（见 scene.js start）。
-    if (wx.onShow) wx.onShow(() => { mgr._resetClock = true; });
+    // 全局异常兜底：未捕获同步错误与 Promise rejection 统一走 env 记录（实时日志）
+    if (wx.onError) wx.onError(msg => env.logRuntimeError('onError', msg));
+    if (wx.onUnhandledRejection) {
+      wx.onUnhandledRejection(res =>
+        env.logRuntimeError('onUnhandledRejection', res && res.reason ? res.reason : res));
+    }
+    // 切后台/回前台：置复位标记，下一帧 loop 重置 lastTs（见 scene.js start）；
+    // 回前台额外唤醒当前场景主动刷新，不等下一次轮询/存储刷新。
+    if (wx.onShow) wx.onShow(() => mgr.onShow());
     if (wx.onHide) wx.onHide(() => { mgr._resetClock = true; });
     if (wx.showShareMenu) {
       try { wx.showShareMenu({ menus: ['shareAppMessage'] }); } catch (e) { /* 老基础库忽略 */ }

@@ -33,6 +33,11 @@ const canvasObj = {
   addEventListener: () => {}
 };
 const touchHandlers = {};
+const wxHooks = {};
+const realtimeLogger = {
+  errors: [],
+  error(...args) { this.errors.push(args); }
+};
 global.wx = {
   createCanvas: () => canvasObj,
   getWindowInfo: () => ({ windowWidth: 926, windowHeight: 428, pixelRatio: 2, safeArea: {} }),
@@ -40,8 +45,12 @@ global.wx = {
   getSystemInfoSync: () => ({ platform: 'devtools', SDKVersion: '3.5.5' }),
   onTouchStart: fn => { touchHandlers.start = fn; },
   onTouchEnd: fn => { touchHandlers.end = fn; },
+  onTouchCancel: fn => { touchHandlers.cancel = fn; },
   onWindowResize: () => {},
-  onShow: () => {}, onHide: () => {},
+  onShow: fn => { wxHooks.show = fn; }, onHide: fn => { wxHooks.hide = fn; },
+  onError: fn => { wxHooks.error = fn; },
+  onUnhandledRejection: fn => { wxHooks.rejection = fn; },
+  getRealtimeLogManager: () => realtimeLogger,
   showShareMenu: () => {},
   showToast: () => {}, showLoading: () => {}, hideLoading: () => {},
   showModal: o => o && o.success && o.success({ confirm: true, content: '' }),
@@ -2405,6 +2414,146 @@ pollT._pollFriend().then(async () => {
       && render.seatPositions === layoutMod.seatPositions
       && render.oppCardLayout === overlays.oppCardLayout,
       '渲染聚合导出：table-render 与 4 个子模块共享同一实现引用');
+  }
+
+  // 27) P0 运行时加固：异常隔离、输入取消/多指、回前台同步、日志测量缓存
+  {
+    const envMod = require('../src/runtime/env');
+
+    // 27.1 统一错误记录（控制台 + 微信实时日志）
+    realtimeLogger.errors.length = 0;
+    const origConsoleError = console.error;
+    const captured = [];
+    console.error = (...a) => captured.push(a.join(' '));
+    try { envMod.logRuntimeError('unit', new Error('boom')); }
+    finally { console.error = origConsoleError; }
+    ok(captured.some(s => s.indexOf('boom') >= 0) && realtimeLogger.errors.length === 1
+      && String(realtimeLogger.errors[0][1]).indexOf('boom') >= 0,
+      'env.logRuntimeError：控制台与 getRealtimeLogManager 同步记录异常');
+
+    // 27.2 主循环单帧异常隔离 + 连续异常退回首页
+    const mgrE = new SceneManager(view, input);
+    let frameCalls = 0;
+    class BoomScene {
+      constructor() { this.shown = 0; this.drawCalls = 0; }
+      onEnter() {}
+      onExit() {}
+      onShow() { this.shown++; }
+      update() { frameCalls++; if (frameCalls === 1) throw new Error('frame-1'); }
+      draw() { this.drawCalls++; }
+    }
+    mgrE.reLaunch(BoomScene);
+    const sBoom = mgrE.current();
+    realtimeLogger.errors.length = 0;
+    mgrE.step(0.016);
+    ok(realtimeLogger.errors.length === 1 && sBoom.drawCalls === 0
+      && mgrE.current() === sBoom && mgrE.errorStreak === 1,
+      'SceneManager.step：单帧异常被隔离，draw 不执行且场景不丢失');
+    mgrE.step(0.016);
+    mgrE.step(0.016);
+    ok(mgrE.errorStreak === 0 && sBoom.drawCalls === 2,
+      'SceneManager.step：正常帧清零错误计数并继续渲染');
+    realtimeLogger.errors.length = 0;
+    let boomCount = 0;
+    class AlwaysBoom {
+      onEnter() {}
+      onExit() {}
+      update() { boomCount++; throw new Error('always'); }
+    }
+    mgrE.reLaunch(AlwaysBoom);
+    mgrE.step(0.016);
+    mgrE.step(0.016);
+    mgrE.step(0.016);
+    ok(boomCount === 3 && mgrE.current().constructor.name === 'HomeScene'
+      && mgrE.toastText.indexOf('牌局异常') >= 0,
+      'SceneManager._onFrameError：连续 3 帧异常自动退回首页并提示');
+    mgrE.stop();
+
+    // 27.3 回前台：复位时钟 + 唤醒场景 + 场景 onShow 异常隔离
+    mgrE.reLaunch(BoomScene);
+    const sShow = mgrE.current();
+    mgrE._resetClock = false;
+    mgrE.onShow();
+    ok(mgrE._resetClock === true && sShow.shown === 1,
+      'SceneManager.onShow：复位时钟并唤醒当前场景 onShow');
+    class ShowBoom { onEnter() {} onExit() {} onShow() { throw new Error('show-boom'); } }
+    mgrE.reLaunch(ShowBoom);
+    realtimeLogger.errors.length = 0;
+    mgrE.onShow();
+    ok(realtimeLogger.errors.length === 1
+      && String(realtimeLogger.errors[0][1]).indexOf('show-boom') >= 0,
+      'SceneManager.onShow：场景 onShow 抛错被隔离并记入实时日志');
+    ok(typeof HomeScene.prototype.onShow === 'function'
+      && typeof TableScene.prototype.onShow === 'function',
+      '回前台刷新：首页与牌桌均实现 onShow');
+    let pollCalls = 0;
+    const fakeTable = {
+      destroyed: false, syncTimer: true,
+      _pollFriend() { pollCalls++; return Promise.resolve(); }
+    };
+    TableScene.prototype.onShow.call(fakeTable);
+    ok(pollCalls === 1, 'TableScene.onShow：好友房回前台主动补拉一次状态');
+    fakeTable.syncTimer = false;
+    TableScene.prototype.onShow.call(fakeTable);
+    ok(pollCalls === 1, 'TableScene.onShow：非好友房/同步循环未启动时不额外轮询');
+
+    // 27.4 输入 touchcancel 与多指保护
+    const inp = new InputManager(view);
+    ok(typeof touchHandlers.cancel === 'function', 'InputManager 绑定 touchcancel');
+    let clicks = 0;
+    inp.addHit(10, 10, 100, 100, () => clicks++);
+    touchHandlers.start({ changedTouches: [{ identifier: 1, clientX: 20, clientY: 20 }] });
+    touchHandlers.cancel();
+    touchHandlers.end({ changedTouches: [{ identifier: 1, clientX: 20, clientY: 20 }] });
+    ok(clicks === 0 && inp.start === null && inp.activeId === null,
+      'touchcancel 清空在途触摸，后续抬手不误触按钮');
+    touchHandlers.start({ changedTouches: [{ identifier: 1, clientX: 50, clientY: 50 }] });
+    touchHandlers.start({ changedTouches: [{ identifier: 2, clientX: 300, clientY: 300 }] });
+    ok(inp.start.x === 50 && inp.activeId === 1, '多指按下：忽略第二根手指，不覆盖起点');
+    touchHandlers.end({ changedTouches: [{ identifier: 2, clientX: 300, clientY: 300 }] });
+    ok(clicks === 0 && inp.start !== null, '多指抬手：非首指抬手被忽略');
+    touchHandlers.end({ changedTouches: [{ identifier: 1, clientX: 52, clientY: 51 }] });
+    ok(clicks === 1 && inp.start === null && inp.activeId === null,
+      '多指抬手：首指抬手正常触发点击并复位');
+
+    // 27.5 renderLog 折行测量记忆化
+    const logMod = require('../src/ui/table-log');
+    const stub = {
+      font: '', calls: 0,
+      save() {}, restore() {},
+      measureText(s) { this.calls++; return { width: String(s).length * 7 }; }
+    };
+    const r1 = logMod.wrapRows(stub, '· 缓存校验日志甲乙丙', 10, 80);
+    const calls1 = stub.calls;
+    const r2 = logMod.wrapRows(stub, '· 缓存校验日志甲乙丙', 10, 80);
+    ok(r1 === r2 && stub.calls === calls1 && calls1 > 0,
+      'wrapRows：相同文本/字号/宽度命中缓存，不再逐字符 measureText');
+    logMod.wrapRows(stub, '· 缓存校验日志丁戊己', 10, 80);
+    ok(stub.calls > calls1, 'wrapRows：不同文本重新计算并写入缓存');
+    logMod.wrapRows(stub, '· 缓存校验日志甲乙丙', 10, 60);
+    ok(stub.calls > calls1, 'wrapRows：不同宽度不复用旧缓存');
+
+    // 27.6 启动器全局异常钩子与 wx.onShow 唤醒
+    const main = require('../src/main');
+    const m2 = main.start();
+    ok(typeof wxHooks.error === 'function' && typeof wxHooks.rejection === 'function'
+      && typeof wxHooks.show === 'function',
+      'main.start：注册 wx.onError / onUnhandledRejection / onShow');
+    realtimeLogger.errors.length = 0;
+    wxHooks.error('global-boom');
+    wxHooks.rejection({ reason: new Error('reject-boom') });
+    ok(realtimeLogger.errors.length === 2
+      && String(realtimeLogger.errors[0][1]).indexOf('global-boom') >= 0
+      && String(realtimeLogger.errors[1][1]).indexOf('reject-boom') >= 0,
+      '全局未捕获异常与 rejection 均写入实时日志');
+    let hookShown = 0;
+    class HookScene { onEnter() {} onExit() {} onShow() { hookShown++; } }
+    m2.reLaunch(HookScene);
+    m2._resetClock = false;
+    wxHooks.show();
+    ok(m2._resetClock === true && hookShown === 1,
+      'main.start：wx.onShow 唤醒当前场景并复位时钟');
+    m2.stop();
   }
 
   report();
