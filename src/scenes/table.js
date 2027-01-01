@@ -634,6 +634,7 @@ class TableScene extends Scene {
         // 那是房主自己的数据）。state.roomEndAt 顺带同步。
         if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
         this.remoteDeadline = 0;
+        this.nextHandAt = 0;
         this.summary = this._summaryForGuest(state);
         this._lastAppliedSeq = state.seq;
         return;
@@ -649,6 +650,7 @@ class TableScene extends Scene {
         // roomEndAt 同步（房主重新计算后广播）。等待室无行动者 → 远端倒计时清零。
         if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
         this.remoteDeadline = 0;
+        this.nextHandAt = 0;
         // maxSeats 校正（房主端建/改房间后广播会带上）：好友从分享卡片进来时 URL 不带 max，
         // 默认 6 会让 4 人桌在他那边多画 2 个不存在的空位。校正不丢 myRoomSeat。
         if (state.maxSeats) this.seatCount = Math.min(9, Math.max(2, Number(state.maxSeats) || this.seatCount));
@@ -684,6 +686,13 @@ class TableScene extends Scene {
         // roomEndAt 同步（房主广播），远端行动截止时间戳（turnDeadline）也同步给 update 做倒计时。
         if (state.roomEndAt !== undefined) this.roomEndAt = Number(state.roomEndAt) || 0;
         this.remoteDeadline = Number(state.turnDeadline) || 0;
+        // 单手结算单停留倒计时：房主广播 nextHandAt（绝对时间戳），好友端只读展示
+        // 「房主约 N 秒后开下一手」。时钟偏差兜底：剩余量按本机时钟换算并夹在
+        // 0..HAND_END_DELAY_MS，房主时钟偏快时不至于显示负数或离谱的大数。
+        const remoteNha = Number(state.nextHandAt) || 0;
+        this.nextHandAt = remoteNha > 0
+          ? Date.now() + Math.max(0, Math.min(HAND_END_DELAY_MS, remoteNha - Date.now()))
+          : 0;
         // diff 驱动的动作标签：loadSnapshot 前缓存上一帧基线，loadSnapshot 后比对
         // 出「谁弃牌/全下/加注/跟注/过牌」。换手/换街则整体清空（无上一帧则清空）。
         const prev = this._remotePrev || null;
@@ -799,13 +808,16 @@ class TableScene extends Scene {
         // 否则好友端拿不到新的倒计时；result 时 turnDeadline=0 也会触发一次。
         this.turnStart || 0, turnDeadline,
         // roomEndAt 入指纹：限时到点变化时也要广播给好友端同步。
-        this.roomEndAt || 0
+        this.roomEndAt || 0,
+        // nextHandAt 入指纹：单手结算单弹出/被跳过时重发一次，好友端才能拿到倒计时。
+        this.nextHandAt || 0
       ].join('#');
       if (this._lastPlayFp !== fp) {
         this._lastPlayFp = fp;
         roomSync.publishState(this.room, {
           kind: 'playing', snapshot, legal, seq: this._nextSeq(),
-          maxSeats: this.seatCount, turnDeadline, roomEndAt: this.roomEndAt || 0
+          maxSeats: this.seatCount, turnDeadline, roomEndAt: this.roomEndAt || 0,
+          nextHandAt: this.nextHandAt || 0
         }).catch(e => console.error('[table] 广播失败', e && e.message));
       }
     } else if (this.phase === 'result') {
@@ -1862,6 +1874,9 @@ class TableScene extends Scene {
   showOpponentCard(seat) {
     // 好友端镜像无本桌统计（stats 不在镜像端累计），长按会拿到空读数卡——直接拦。
     if (this.remoteMode) return null;
+    // 单手结算单停留期间（game.result 已出）不弹读数卡：读数卡会盖在结算单上，
+    // 且此刻玩家看的是本手结果而非对手马脚；点结算单/遮罩还会被当成「跳下一手」。
+    if (this.game && this.game.result) return null;
     if (!this.stats || seat === 0 || !this.game) return null;
     const sum = opponentStats.summarize(this.stats, seat);
     if (!sum) return null;

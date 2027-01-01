@@ -7,7 +7,7 @@
  *   3. 上传前体积复核
  *
  * 用法：node pack.js
- * 产物：dist/game-theory-minigame-0.6.1.zip
+ * 产物：dist/game-theory-minigame-0.6.2.zip
  *
  * 实现说明：自实现 zip 写入（zlib deflateRaw + CRC32），
  * 不依赖系统 tar / 第三方压缩库，避免 Windows 下的 execSync EBUSY 问题。
@@ -19,7 +19,7 @@ const RULES = require('./scripts/pack-rules');
 
 const SRC = __dirname;                 // 小游戏工程根 = 仓库根
 const DIST = path.join(__dirname, 'dist');
-const VERSION = '0.6.1';
+const VERSION = '0.6.2';
 const ZIP_NAME = `game-theory-minigame-${VERSION}.zip`;
 
 // 排除清单单一来源：scripts/pack-rules.js（pack.js / upload.js /

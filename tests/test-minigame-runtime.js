@@ -1746,15 +1746,26 @@ pollT._pollFriend().then(async () => {
     ok(tx.indexOf('两对') >= 0 && tx.indexOf('一对') >= 0 && tx.indexOf('80') >= 0
       && tx.indexOf('投入') >= 0 && tx.indexOf('赢得') >= 0 && tx.indexOf('盈亏') >= 0,
       '本地结算单：牌型/赢得/投入/盈亏列完整');
+    ok(tx.filter(t => t === '两对 · 胜').length === 1 && !tx.some(t => t.indexOf('一对 · 胜') >= 0),
+      '本地结算单：赢家牌型后标「· 胜」、输家不带（不只靠绿条/绿色区分）');
+    const skipHit24 = input.hits.filter(h => h.tag === 'settle:skip')[0];
+    ok(!!skipHit24 && skipHit24.x === 0 && skipHit24.y === 46
+      && skipHit24.w === 926 && skipHit24.h === 428 - 46,
+      '本地结算单：注册 settle:skip 跳过命中区（顶栏以下全屏，顶栏设置/聊仍在区外）');
+    // 长按结算单空白被吞掉：不弹读数卡、不跳过下一手
+    input.pressDesign(480, 300);
+    ok(!!rT.game.result && rT.game.handNo === 1 && rT.showOpponentCard(1) === null,
+      '结算单停留：长按空白不跳过、长按座位不弹读数卡（showOpponentCard 返回 null）');
     ok(tx.indexOf('公共牌') >= 0 && tx.indexOf('底牌') >= 0,
       '本地结算单：渲染公共牌带与底牌列表头');
-    ok(tx.indexOf('即将自动开始下一手') >= 0 && !tx.some(t => /秒后自动开始下一手/.test(t)),
-      '本地结算单：nextHandAt=0 时显示「即将自动开始下一手」');
+    ok(tx.some(t => t.indexOf('即将自动开始下一手') >= 0) && !tx.some(t => /秒后自动开始下一手/.test(t)),
+      '本地结算单：nextHandAt=0 时显示「即将自动开始下一手 · 点击跳过」');
     ok(!tx.some(t => t.indexOf('本手结束') >= 0 || t.indexOf('你赢下底池') >= 0),
       '本地结算单：旧版结算横幅文案已移除');
     rT.nextHandAt = Date.now() + 5000;
     tx = capture24();
-    ok(tx.some(t => /^\d+ 秒后自动开始下一手$/.test(t)), '本地结算单：显示自动开下一手倒计时');
+    ok(tx.some(t => /^\d+ 秒后自动开始下一手 · 点击跳过$/.test(t)),
+      '本地结算单：显示自动开下一手倒计时 + 点击跳过提示');
     // 点「下一手」立即开新一手：清倒计时、引擎开下一手、结算单消失
     input.tapDesign(btnRect24.x + 2, btnRect24.y + 2);
     ok(rT.nextHandAt === 0 && rT.nextTimer === null
@@ -1765,6 +1776,31 @@ pollT._pollFriend().then(async () => {
       '第 2 手进行中不再渲染结算单');
     rT._clearTimers();
     rT.destroyed = true;
+
+    // 24.6.1 结算停留期间不弹读数卡（showOpponentCard 的 game.result 守卫 + 渲染层兜底）
+    const guardT = mgr.push(TableScene, { mode: 'ai', level: 'advanced', max: 4 });
+    guardT._clearTimers();
+    guardT.startGame();
+    guardT.phase = 'playing';
+    guardT.showOpponentCard(1);
+    ok(!!guardT.oppCard, '对照：对局进行中长按对手可弹读数卡');
+    guardT.closeOppCard();
+    const saveResult24 = guardT.game.result;
+    guardT.game.result = { type: 'fold', winners: [0], awards: [], board: [] };
+    ok(guardT.showOpponentCard(1) === null && guardT.oppCard === null,
+      'showOpponentCard：game.result 已出（结算单停留）时返回 null，不弹读数卡');
+    // 结算前已打开的读数卡残留：结算单渲染帧不画读数卡、不注册读数卡命中区
+    guardT.game.result = null;
+    guardT.showOpponentCard(1);
+    guardT.game.result = saveResult24 || { type: 'fold', winners: [0], awards: [], board: [] };
+    tx = capture24();
+    ok(tx.indexOf('第 1 手结算') >= 0 && !tx.some(t => t.indexOf('手样本') >= 0),
+      '结算单渲染帧不叠加已打开的读数卡（不盖在结算单上）');
+    ok(!input.hits.some(h => h.tag === 'opp:mask') && input.hits.some(h => h.tag === 'settle:skip'),
+      '结算单渲染帧不注册读数卡命中区（跳过区仍在）');
+    guardT.oppCard = null;
+    guardT._clearTimers();
+    guardT.destroyed = true;
 
     // 24.7 渲染：好友镜像端同一张结算单，但不给「下一手」按钮（等房主开）
     const g24m = newGame24({ seed: 42 });
@@ -1798,9 +1834,67 @@ pollT._pollFriend().then(async () => {
       && tx.indexOf('苏晴（我）') >= 0 && tx.indexOf('+60') >= 0,
       '镜像端结算单：展示重映射后的玩家盈亏');
     ok(tx.indexOf('等待房主开下一手…') >= 0 && !tx.some(t => t.indexOf('自动开始下一手') >= 0),
-      '镜像端结算单：只提示等待房主，不显示本地倒计时');
-    ok(!input.hits.some(h => h.tag === 'btn:下一手'), '镜像端结算单不显示「下一手」按钮');
+      '镜像端结算单：nextHandAt=0 时只提示等待房主，不显示本地倒计时');
+    ok(!input.hits.some(h => h.tag === 'btn:下一手') && !input.hits.some(h => h.tag === 'settle:skip'),
+      '镜像端结算单不显示「下一手」按钮，也不注册跳过命中区（不能本地推进引擎）');
+    // 房主广播 nextHandAt 后镜像端显示剩余秒数（不是无限「等待房主…」）
+    rR.nextHandAt = Date.now() + 5000;
+    tx = capture24();
+    ok(tx.some(t => /^房主约 \d+ 秒后开下一手…$/.test(t)) && !tx.some(t => t.indexOf('自动开始下一手') >= 0),
+      '镜像端结算单：房主广播 nextHandAt 后显示「房主约 N 秒后开下一手…」');
+    ok(!input.hits.some(h => h.tag === 'settle:skip') && !input.hits.some(h => h.tag === 'btn:下一手'),
+      '镜像端显示倒计时时仍无跳过区/下一手按钮');
     rR.destroyed = true;
+
+    // 24.7.1 好友端同步：房主广播 nextHandAt → 好友端记录剩余倒计时（时钟偏差夹到停留上限内）
+    const rS = mgr.push(TableScene, { mode: 'friend', quick: true, max: 4 });
+    rS._clearTimers();
+    rS.mode = 'friend';
+    rS.room = '24s';
+    rS.host = false;
+    rS.remoteMode = true;
+    rS.myUid = 'u2';
+    rS.roomOwnerUid = 'u0';
+    rS.myRoomSeat = 2;
+    rS.seatCount = 4;
+    rS.sawHost = true;
+    rS.heartbeatAt = Date.now();
+    rS.syncStartedAt = Date.now();
+    rS.lastSeqAt = Date.now();
+    const mkRowS = (owner, seat, name, isHost, state) => ({
+      owner_id: owner, seat, name, is_host: isHost, state,
+      heartbeat_at: new Date().toISOString(), action: null, ready_hand: 0
+    });
+    const hostStateS = (nha, seq) => ({
+      kind: 'playing', seq, maxSeats: 4, turnDeadline: 0, roomEndAt: 0,
+      nextHandAt: nha, legal: null, snapshot: snap24
+    });
+    realRoomSync.poll = async () => [
+      mkRowS('u0', 0, '房主', true, hostStateS(Date.now() + 5000, 31)),
+      mkRowS('u2', 2, '我', false, null)
+    ];
+    await rS._pollFriend();
+    ok(rS.remoteMode && rS.phase === 'playing' && rS.nextHandAt >= Date.now() + 4000
+      && rS.nextHandAt <= Date.now() + 5000,
+      '好友端同步：房主广播 nextHandAt → 好友端记录剩余倒计时（约 5 秒）');
+    // 时钟偏差：房主时间比本机快 100 秒，好友端夹到 HAND_END_DELAY_MS(8000) 内
+    realRoomSync.poll = async () => [
+      mkRowS('u0', 0, '房主', true, hostStateS(Date.now() + 100000, 32)),
+      mkRowS('u2', 2, '我', false, null)
+    ];
+    await rS._pollFriend();
+    ok(rS.nextHandAt > 0 && rS.nextHandAt <= Date.now() + 8000,
+      '好友端同步：nextHandAt 受时钟偏差影响时夹在 HAND_END_DELAY_MS(8000) 内');
+    // 下一手开始（nextHandAt=0）→ 好友端倒计时清零
+    realRoomSync.poll = async () => [
+      mkRowS('u0', 0, '房主', true, hostStateS(0, 33)),
+      mkRowS('u2', 2, '我', false, null)
+    ];
+    await rS._pollFriend();
+    ok(rS.nextHandAt === 0, '好友端同步：下一手开始 nextHandAt=0 → 倒计时清零');
+    realRoomSync.poll = savedPoll;
+    rS._clearTimers();
+    rS.destroyed = true;
 
     // 24.8 局级结算（phase==='result'）仍由 renderSettlement 接管，不叠加单手结算单
     const rE = mgr.push(TableScene, { mode: 'sng', quick: true, max: 9 });
@@ -1841,10 +1935,26 @@ pollT._pollFriend().then(async () => {
       '生命周期：_onHandEnd 设 nextHandAt = now + HAND_END_DELAY_MS(8000)');
     ok(c24.nextTimer != null, '生命周期：_onHandEnd 挂 nextTimer 自动开下一手');
     ok(c24.timers.length >= 1, '生命周期：nextTimer 登记在 timers（离场可统一清理）');
+    // 点结算单空白处跳过：先渲染一帧拿到 settle:skip / 下一手按钮的命中区
+    mgr.step(0.016);
+    const skip24 = input.hits.filter(h => h.tag === 'settle:skip')[0];
+    const btn24 = input.hits.filter(h => h.tag === 'btn:下一手')[0];
+    ok(!!skip24 && !!btn24, '结算态渲染：跳过区与「下一手」按钮同时注册');
+    const blankX24 = 463, blankY24 = 300;
+    ok(!(blankX24 >= btn24.x && blankX24 <= btn24.x + btn24.w
+      && blankY24 >= btn24.y && blankY24 <= btn24.y + btn24.h),
+      '跳过测试点（卡内中部）不落在「下一手」按钮上');
+    input.pressDesign(blankX24, blankY24);   // 长按：settle:skip 的 onLongPress 吞掉
+    ok(!!c24.game.result && c24.game.handNo === 1 && c24.nextHandAt > 0,
+      '长按结算单空白：不跳过、不清倒计时');
+    input.tapDesign(blankX24, blankY24);     // 点空白：立即开下一手
+    ok(c24.nextHandAt === 0 && c24.nextTimer === null
+      && c24.game.result === null && c24.game.handNo === 2 && c24.phase === 'playing',
+      '点结算单空白处：跳过停留立即开第 2 手（清 nextTimer/nextHandAt）');
     c24.nextHand();                // 手动「下一手」/ 定时器到点同一条路径
     ok(c24.nextTimer === null && c24.nextHandAt === 0
-      && c24.game.result === null && c24.game.handNo === 2 && c24.phase === 'playing',
-      'nextHand：清 nextTimer/nextHandAt，开下一手（第 2 手、无 result）');
+      && c24.game.result === null && c24.game.handNo === 3 && c24.phase === 'playing',
+      'nextHand：清 nextTimer/nextHandAt，开下一手（第 3 手、无 result）');
     c24._clearTimers();
     c24.nextHandAt = 999;
     c24._startHand();

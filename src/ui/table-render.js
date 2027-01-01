@@ -163,12 +163,15 @@ function renderTable(g, input, scene) {
   // 单手结算单：每手结束弹出（画在日志之后盖住它，又在读数卡/教练详情之前
   // 让这两个弹层仍能在其上打开）。局级结算（phase==='result'）由 renderSettlement
   // 接管，两者条件互斥、不叠加。
-  if (scene.phase === 'playing' && scene.game && scene.game.result) {
+  const handSettling = scene.phase === 'playing' && !!scene.game && !!scene.game.result;
+  if (handSettling) {
     renderHandSettlement(g, hit, scene);
   }
   // 教学层：教练卡（仅练习模式）→ 读数卡 → 教练详情（后画的在上层，命中优先级同序）
   if (scene.phase !== 'waiting') renderCoach(g, hit, scene);
-  if (scene.oppCard) renderOppCard(g, hit, scene);
+  // 结算单停留期间不画读数卡：否则长按残留的读数卡会盖在结算单上（showOpponentCard
+  // 同步在 game.result 存在时返回 null，这里只是兜住「结算前已打开」的残留）。
+  if (scene.oppCard && !handSettling) renderOppCard(g, hit, scene);
   if (scene.coachOpen) renderCoachModal(g, hit, scene);
 }
 
@@ -528,8 +531,9 @@ function fmtHandNet(n) {
  * - 数据口径单一来源是 logic/utils/table-view.js 的 handSettlement（与引擎写
  *   p.net 的公式一致：赢得 − 投入），本地权威端与好友镜像端共用同一份推导，
  *   镜像端 result / committed / evals 已由引擎 loadSnapshot 按本地座位重映射。
- * - 只画不改状态：不登记任何阻塞遮罩命中（与 renderSettlement 同款模态），
- *   命中区只有「下一手」按钮；好友端（remoteMode）不显示按钮，只提示等待房主。
+ * - 只画不改状态：本地权威端除「下一手」按钮外，顶栏以下全屏注册跳过命中
+ *   （点结算单/遮罩任意处立即下一手，见 settle:skip）；好友端（remoteMode）
+ *   不显示按钮也不注册跳过，只提示等待房主（有 nextHandAt 时显示剩余秒数）。
  * - 触发条件在 renderTable：phase==='playing' && game.result——局级结算
  *   （phase==='result'）由 renderSettlement 接管，两者不叠加。
  */
@@ -541,6 +545,15 @@ function renderHandSettlement(g, hit, scene) {
   const data = tableView.handSettlement(game, { revealMucked });
   if (!data || !data.rows.length) return;
   const L = handSettlementLayout(data.rows.length);
+  // 跳过结算：点结算单/遮罩任意处（顶栏以下）立即开下一手。命中区必须先于底部
+  // 「下一手」按钮注册——命中按逆序派发，后注册的按钮才能优先拿到自己的点击。
+  // 只在本地权威端注册：好友端不推进引擎，跳过没有意义（等房主）。
+  // onLongPress 空实现吞掉长按，避免「长按看结算」松手时被当成点击直接跳过。
+  if (!scene.remoteMode) {
+    hit.addHit(0, 46, theme.DESIGN_W, theme.DESIGN_H - 46, () => scene.nextHand(), {
+      tag: 'settle:skip', onLongPress: () => {}
+    });
+  }
   // 模态压暗：只压顶栏以下，顶栏的手数/盲注仍可见（与 renderSettlement 同口径）
   g.save();
   g.fillStyle = 'rgba(4,10,8,0.62)';
@@ -611,7 +624,10 @@ function renderHandSettlement(g, hit, scene) {
         g.restore();
       }
     }
-    const status = r.handName || (r.isWinner ? '获胜' : (r.folded ? '弃牌' : '—'));
+    // 赢家不是只靠绿色区分（色弱不友好）：牌型名后补「· 胜」，没有牌型名时仍写「获胜」
+    const status = (r.isWinner && r.handName)
+      ? (r.handName + ' · 胜')
+      : (r.handName || (r.isWinner ? '获胜' : (r.folded ? '弃牌' : '—')));
     W.text(g, status, col.hand, cy, {
       size: theme.font.xs,
       color: r.isWinner ? C.green : C.muted,
@@ -632,14 +648,17 @@ function renderHandSettlement(g, hit, scene) {
   // ── 底部：自动开下一手倒计时 + 「下一手」按钮（好友端只等房主）──
   W.divider(g, L.x + 14, L.footerY, L.w - 28, 'rgba(42,86,70,0.55)');
   if (scene.remoteMode) {
-    // 好友端不是权威端：本地推进引擎只会把镜像打乱，这里只提示等待房主
-    W.text(g, '等待房主开下一手…', L.x + L.w / 2, L.hintY, {
+    // 好友端不是权威端：本地推进引擎只会把镜像打乱，这里只提示等待房主；
+    // 房主广播了 nextHandAt（停留倒计时）时显示还剩几秒，避免像卡住。
+    const rleft = scene.nextHandAt
+      ? Math.max(0, Math.ceil((scene.nextHandAt - Date.now()) / 1000)) : 0;
+    W.text(g, rleft > 0 ? `房主约 ${rleft} 秒后开下一手…` : '等待房主开下一手…', L.x + L.w / 2, L.hintY, {
       size: theme.font.sm, color: C.muted, align: 'center'
     });
   } else {
     const left = scene.nextHandAt
       ? Math.max(0, Math.ceil((scene.nextHandAt - Date.now()) / 1000)) : 0;
-    W.text(g, left > 0 ? `${left} 秒后自动开始下一手` : '即将自动开始下一手', L.hintX, L.hintY, {
+    W.text(g, left > 0 ? `${left} 秒后自动开始下一手 · 点击跳过` : '即将自动开始下一手 · 点击跳过', L.hintX, L.hintY, {
       size: theme.font.xs, color: C.dim
     });
     W.button(g, hit, {
