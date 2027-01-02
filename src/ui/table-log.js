@@ -38,6 +38,7 @@ function tableSubtitle(scene) {
     P.STREET_CN[game.street] || '',
     '盲注 ' + game.sb + '/' + game.bb
   ];
+  if (scene.spectatorMirror) parts.unshift('观战中');
   // 涨盲提示：房主端（权威端）给倒计时，好友镜像端只报间隔——镜像端的
   // sngBlindAt 是本地进房时刻，跟房主不同步，倒计时会越走越偏。
   if (scene.sngMode && scene.blindSec > 0) {

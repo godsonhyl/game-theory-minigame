@@ -7,18 +7,20 @@
 -- 是客户端可写的普通列，两个好友同时选同一空位时没有任何服务端约束。
 --
 -- 0.8.5 契约：
---   p_seat = -1  → 站起（回到观战，保留行，不算离房）；牌局中已参战者不可站起
+--   p_seat = -1  → 站起（回到观战，保留行，不算离房）；0.8.7+ 对局中已参战者亦可站起
 --   p_seat >= 0  → 坐到该房间座位；服务端事务内 CAS，冲突返回 taken
 --   p_buyin      → 带入筹码：SNG 固定 2000；现金房 500..50000 的整数；缺省回落
 --                  行内已有 stack（或 1000）。落库到 seat 行的 stack 列，权威端
 --                  据此给新入座者发筹码。返回体带 buyin 与 pending(=对局中)。
---   允许阶段：waiting 自由换座；playing 仅**未入座者/观战者**可坐下（下局入座）；
---             already in game（快照该座未 sittingOut）换座/站起 → room_playing
+--   允许阶段：waiting 自由换座；0.8.7+ playing 亦允许已参战者站起/换座
+--             （本手原位按弃牌、p_carry 带当前筹码、新位下一手按盲位规则转正）；
+--             0.8.5~0.8.6 旧口径的 room_playing 已在 008 契约放开
 --             ended → room_ended
 --   0.8.6：权威端（COALESCE(host_uid, owner_id)）同样可站起 / 换任意空位，权威绑定 uid
 --          而非座位号；本地引擎「我=本地 0」与房间座位的映射由权威端 rebindHostSeat 维护
---   机器人占位：waiting 看广播 seats.kind='bot'；playing 看快照里
---               「非真人且未 sittingOut」的座位 → bot_seat
+--   0.8.7 机器人占位可直接顶替：waiting 看广播 seats.kind='bot'；playing 看快照里
+--               「非真人且未 sittingOut」的座位 → 允许入座，返回 replaced_bot=true。
+--               等待室立即生效；对局中本手由机器人打完、下一手真人接管（pending=true）
 --
 -- ⚠️ 执行方式：按块单条/分组执行，重复执行幂等（IF NOT EXISTS / OR REPLACE）。
 -- ⚠️ 顺序 000→001→002→003→004→005→006→007。
@@ -49,6 +51,7 @@ DECLARE
   v_snap   jsonb;
   v_seated boolean := false;
   v_buyin  int;
+  v_bot    boolean := false;
 BEGIN
   IF v_uid IS NULL THEN RETURN jsonb_build_object('ok', false, 'reason', '未登录'); END IF;
   IF p_seat IS NULL OR p_seat < -1 THEN
@@ -107,18 +110,18 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'seat', -1);
   END IF;
 
-  -- 机器人占位：等待室广播位 / 对局中快照里非真人且未 sittingOut 的座位
+  -- 0.8.7 机器人占位可被真人顶替：标记 replaced_bot，生效时点由权威端裁决
   IF v_kind = 'waiting' AND v_state IS NOT NULL AND
      EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(v_state->'seats', '[]'::jsonb)) s
               WHERE (s->>'kind') = 'bot' AND (s->>'seat')::int = p_seat) THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'bot_seat');
+    v_bot := true;
   END IF;
   IF v_kind = 'playing' AND v_state IS NOT NULL AND
      EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(v_state->'snapshot'->'players', '[]'::jsonb)) p
               WHERE (p->>'seat')::int = p_seat
                 AND COALESCE((p->>'isHuman')::boolean, false) = false
                 AND COALESCE((p->>'sittingOut')::boolean, false) = false) THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'bot_seat');
+    v_bot := true;
   END IF;
 
   -- 在线真人占位（15s 心跳，与 roomSync.isOnline / OFFLINE_MS 同口径）
@@ -140,7 +143,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'taken', 'seat', p_seat);
   END;
   RETURN jsonb_build_object('ok', true, 'seat', p_seat, 'buyin', v_buyin,
-                            'pending', v_kind = 'playing');
+                            'pending', v_kind = 'playing', 'replaced_bot', v_bot);
 END;
 $fn$;
 
@@ -156,3 +159,4 @@ $fn$;
 --  权威端站起再坐任意空位   → {"ok":true,"seat":n,"buyin":...,"pending":...}
 --  对局中已参战者换座       → {"ok":false,"reason":"room_playing"}
 --  对局中观战者入座         → {"ok":true,"seat":n,"buyin":...,"pending":true}
+--  点机器人占位顶替          → {"ok":true,"seat":n,"buyin":...,"pending":...,"replaced_bot":true}

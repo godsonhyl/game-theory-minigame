@@ -508,7 +508,10 @@ async function rpcHandoverHost(uid, p) {
  * 0.8.6：权威端（房主/迁移后的接管者）同样可以站起并重新坐到任意空位——
  * 权威身份绑定 host_uid 而非座位号，其本地引擎仍以「我=本地 0 号位」建局，
  * 换座只把本地 0 锚定的空房间座位换到新空位，不影响其他在局玩家的座位映射。
- * 已在本手牌局里实质在座者禁止换座/站起；观战者可对局中入座（下一手按盲位规则转正）。
+ * 0.8.7：观战者可顶替机器人位入座；0.8.7+ 已参战玩家也可对局中站起/换座：
+ *   本手原座位按中途站起（引擎 advance 视作弃牌），新座位带当前筹码 pendingJoin，
+ *   下一手 startHand 按「跳庄 / 小盲位等待 / 大盲补盲」转正，不破坏本手牌局。
+ *   满座站起者自动进入 queue_at 排队，空位按排队先后优先分配（queue_wait）。
  *
  * 并发正确性（两人同时点同一空位）：事务内不支持 .where()，故用确定性座位锁文档
  * seatLockId(roomNo, seat) 做 CAS；事务外先按在线真人行/机器人广播位预查一遍，
@@ -534,53 +537,79 @@ async function rpcTakeSeat(uid, p) {
   const hostUid = room.host_uid || room.owner_id;
   const state = (seats.filter(r => r.owner_id === hostUid)[0] || {}).state;
   const kind = state && state.kind;
-  // 0.8.5：对局中（playing）允许**观战者/未入座者**坐下（下一手入座，筹码带入），
-  // 但已在本手牌局里的在座玩家不能换座（引擎座位/筹码/SNG 名次会错位）；
-  // 已结算（ended）的房间不再接受入座。
+  // 已结算（ended）的房间不再接受入座/换座；waiting 与 playing 均可自由换座/站起。
   if (kind === 'ended') return { ok: false, reason: 'room_ended' };
   const mine = seats.filter(r => r.owner_id === uid)[0];
   if (!mine) return { ok: false, reason: 'no_row' };
   const oldSeat = Number(mine.seat);
-
-  // 对局中：判断我是否已在当前牌局里「实质在座」（在局玩家 / 本手已发牌）。
-  // snapshot 座位未 sittingOut 即认为已参战 → 禁止换座/站起（等回等待室再换）。
   const snapPlayers = (kind === 'playing' && state && state.snapshot && Array.isArray(state.snapshot.players))
     ? state.snapshot.players : null;
-  const snapOf = seat => snapPlayers && snapPlayers.filter(x => Number(x && x.seat) === Number(seat))[0];
-  const seatedInGame = !!(kind === 'playing' && oldSeat >= 0 &&
-    (snapPlayers ? (snapOf(oldSeat) && !snapOf(oldSeat).sittingOut) : true));
-  if (seatedInGame && want !== oldSeat) return { ok: false, reason: 'room_playing' };
 
-  // 带入筹码（0.8.5）：SNG 固定 2000（等额买入，赛制要求）；现金房允许 500..50000 的整数。
-  // 不传/超界回落该行已有 stack（或现金默认 1000），不因脏参数拒绝入座。
+  // 带入筹码（0.8.5 / 0.8.7+）：
+  //   - 新入座（oldSeat < 0）：SNG 固定 2000，现金房 500..50000；
+  //   - 中途换座（oldSeat >= 0 且 want !== oldSeat）：默认沿用人当前筹码（行 stack），
+  //     客户端可传 p_carry（0..50000）把引擎实测余额带回，避免盲注/下注后行 stack 过期；
+  //     SNG 换座同样沿用当前筹码，不重置为 2000。
+  const carry = Number(p && p.p_carry);
+  const midSwitch = kind === 'playing' && oldSeat >= 0;
   let buyin = 0;
-  const rawBuy = Number(p && p.p_buyin);
-  if (room.game_mode === 'sng') {
-    buyin = 2000;
-  } else if (Number.isFinite(rawBuy) && rawBuy > 0) {
-    if (!Number.isInteger(rawBuy) || rawBuy < 500 || rawBuy > 50000) return { ok: false, reason: 'bad_buyin' };
-    buyin = rawBuy;
-  } else {
+  if (Number.isFinite(carry) && carry >= 0 && carry <= 50000) {
+    buyin = Math.round(carry);
+  } else if (midSwitch) {
     buyin = Number(mine.stack) > 0 ? Number(mine.stack) : 1000;
+  } else if (room.game_mode === 'sng') {
+    buyin = 2000;
+  } else {
+    const rawBuy = Number(p && p.p_buyin);
+    if (Number.isFinite(rawBuy) && rawBuy > 0) {
+      if (!Number.isInteger(rawBuy) || rawBuy < 500 || rawBuy > 50000) return { ok: false, reason: 'bad_buyin' };
+      buyin = rawBuy;
+    } else {
+      buyin = Number(mine.stack) > 0 ? Number(mine.stack) : 1000;
+    }
   }
 
+  // 满座判定（含我当前座位 / 机器人广播位）：用于站起时自动排到队尾
+  const botRoomSeats = {};
+  if (kind === 'waiting' && state && Array.isArray(state.seats)) {
+    state.seats.forEach(s => { if (s && s.kind === 'bot') botRoomSeats[Number(s.seat)] = true; });
+  } else if (snapPlayers) {
+    snapPlayers.forEach(s => { if (s && !s.isHuman && !s.sittingOut) botRoomSeats[Number(s.seat)] = true; });
+  }
+  const occupiedCount = (() => {
+    const used = Object.assign({}, botRoomSeats);
+    seats.forEach(r => { if (fresh(r) && Number(r.seat) >= 0) used[Number(r.seat)] = true; });
+    return Object.keys(used).filter(k => Number(k) >= 0 && Number(k) < maxPlayers).length;
+  })();
   const oldLockId = oldSeat >= 0 ? seatLockId(roomNo, oldSeat) : '';
 
   if (want === -1) {
+    // 站起保留行 stack；满座时自动排到 queue_at 队尾，等有空位优先回桌
+    const queued = occupiedCount >= maxPlayers;
     return runTx(async t => {
       const cur = await txnGet(t, C.seat, mine._id);
       if (!cur) throw bizFail({ ok: false, reason: 'no_row' });
       await t.collection(C.seat).doc(mine._id)
-        .update({ data: { seat: -1, ready_hand: 0, heartbeat_at: nowIso() } });
+        .update({ data: { seat: -1, ready_hand: 0, queue_at: queued ? nowIso() : null, heartbeat_at: nowIso() } });
       if (oldLockId) await t.collection(C.ledger).doc(oldLockId).remove();
-      return { ok: true, seat: -1 };
+      return { ok: true, seat: -1, queued, queue: queued };
     });
   }
-  // 机器人占位：等待室看广播 waiting.seats，对局中看快照里「非真人且未 sittingOut」的座位
-  const isBotSeat = (kind === 'waiting' && state && Array.isArray(state.seats) &&
+  // 排队候位：有更早的在线排队者时不允许插队（队首可优先选任意空位）
+  const qAhead = seats.filter(r => r.owner_id !== uid && Number(r.seat) === -1 &&
+      r.queue_at && fresh(r) &&
+      (mine.queue_at ? Date.parse(r.queue_at) < Date.parse(mine.queue_at) : true))
+    .sort((a, b) => Date.parse(a.queue_at) - Date.parse(b.queue_at));
+  if (qAhead.length) return { ok: false, reason: 'queue_wait', queue_rank: qAhead.length + 1 };
+  // 0.8.7 机器人占位可直接顶替：等待室看广播 waiting.seats，对局中看快照里
+  // 「非真人且未 sittingOut」的座位。服务端只负责把真人行写上目标座位与买入筹码，
+  // 并标 replacedBot/pending 供权威端裁决生效时点：
+  //   - 等待室：权威端下一轮 poll 立即把该座由机器人切为真人；
+  //   - 对局中：本手仍由机器人打完并结算，下一手 startHand 才由真人接管
+  //     （不破坏本手底牌/盲位/下注归属；真人带入以行内 stack 为准）。
+  const replacedBot = !!(kind === 'waiting' && state && Array.isArray(state.seats) &&
       state.seats.some(s => Number(s && s.seat) === want && s.kind === 'bot')) ||
-    (snapPlayers && snapPlayers.some(x => Number(x && x.seat) === want && !x.isHuman && !x.sittingOut));
-  if (isBotSeat) return { ok: false, reason: 'bot_seat' };
+    !!(snapPlayers && snapPlayers.some(x => Number(x && x.seat) === want && !x.isHuman && !x.sittingOut));
   // 在线真人占位（含权威端）：预查兼容旧客户端/残留行，锁文档兜住预查后的并发窗口
   const clash = seats.filter(r => r.owner_id !== uid && Number(r.seat) === want && fresh(r));
   if (clash.length) return { ok: false, reason: 'taken', seat: want };
@@ -600,13 +629,73 @@ async function rpcTakeSeat(uid, p) {
       await t.collection(C.ledger).doc(lockId).remove();   // 过期锁自愈
     }
     await t.collection(C.seat).doc(mine._id)
-      .update({ data: { seat: want, ready_hand: 0, stack: buyin, heartbeat_at: nowIso() } });
+      .update({ data: { seat: want, ready_hand: 0, queue_at: null, stack: buyin, heartbeat_at: nowIso() } });
     if (oldLockId && oldLockId !== lockId) await t.collection(C.ledger).doc(oldLockId).remove();
     await t.collection(C.ledger).doc(lockId).set({
       data: { owner_id: uid, room_no: roomNo, seat: want, reason: 'take_seat', created_at: nowIso() }
     });
-    return { ok: true, seat: want, buyin, pending: kind === 'playing' };
+    return { ok: true, seat: want, buyin, pending: kind === 'playing', replacedBot, moved: oldSeat >= 0 && oldSeat !== want };
   });
+}
+
+/**
+ * 二次加买 / 调整带入（0.8.7+，现金房）：只改自己行的 stack。
+ *   - p_delta > 0 追加买入，p_delta < 0 撤回（结果需仍在 500..50000）；
+ *   - p_stack 直接设目标带入额；两者取 p_delta 优先。
+ * SNG 固定 2000 等额买入，一律拒绝（sng_fixed_buyin）。
+ * 对局中的加买由权威端在下一手发牌前生效，避免改写当前手牌的筹码/底池口径。
+ */
+async function rpcSetStack(uid, p) {
+  if (!uid) return { ok: false, reason: '未登录' };
+  const roomNo = p && p.p_room;
+  const room = await findOne(C.room, { room_no: roomNo, status: 'active' });
+  if (!room) return { ok: false, reason: 'room_gone' };
+  if (room.game_mode === 'sng') return { ok: false, reason: 'sng_fixed_buyin' };
+  const mine = await findOne(C.seat, { room_no: roomNo, owner_id: uid });
+  if (!mine) return { ok: false, reason: 'no_row' };
+  const delta = Number(p && p.p_delta);
+  const target = Number(p && p.p_stack);
+  const old = Number(mine.stack) || 0;
+  let next = 0;
+  if (Number.isFinite(delta) && delta !== 0) {
+    if (!Number.isInteger(delta) || delta < -50000 || delta > 50000) return { ok: false, reason: 'bad_buyin' };
+    next = old + delta;
+  } else if (Number.isFinite(target) && target > 0) {
+    if (!Number.isInteger(target)) return { ok: false, reason: 'bad_buyin' };
+    next = target;
+  } else {
+    return { ok: false, reason: 'bad_buyin' };
+  }
+  if (next < 500 || next > 50000) return { ok: false, reason: 'bad_buyin' };
+  return runTx(async t => {
+    const cur = await txnGet(t, C.seat, mine._id);
+    if (!cur) throw bizFail({ ok: false, reason: 'no_row' });
+    await t.collection(C.seat).doc(mine._id)
+      .update({ data: { stack: next, heartbeat_at: nowIso() } });
+    return { ok: true, stack: next, delta: next - (Number(cur.stack) || 0) };
+  });
+}
+
+/**
+ * 满座排队候位（0.8.7+）：p_queue=1 加入排队（写 queue_at），0 取消。
+ * 仅在未入座（seat=-1）时可排队；空位按 queue_at 升序优先分配。
+ */
+async function rpcQueue(uid, p) {
+  if (!uid) return { ok: false, reason: '未登录' };
+  const roomNo = p && p.p_room;
+  const on = !!(p && p.p_queue);
+  const room = await findOne(C.room, { room_no: roomNo, status: 'active' });
+  if (!room) return { ok: false, reason: 'room_gone' };
+  const mine = await findOne(C.seat, { room_no: roomNo, owner_id: uid });
+  if (!mine) return { ok: false, reason: 'no_row' };
+  if (on && Number(mine.seat) >= 0) return { ok: false, reason: 'seated' };
+  const queueAt = on ? nowIso() : null;
+  await db.collection(C.seat).doc(mine._id)
+    .update({ data: { queue_at: queueAt, heartbeat_at: nowIso() } });
+  const seats = await getAll(C.seat, { room_no: roomNo });
+  const rank = on ? 1 + seats.filter(r => r.owner_id !== uid && Number(r.seat) === -1 &&
+    r.queue_at && Date.parse(r.queue_at) < Date.parse(queueAt)).length : 0;
+  return { ok: true, queue: on, queue_at: queueAt, queue_rank: rank };
 }
 
 /** 事务外读单个确定性文档（云开发事务内才禁用 .where()，普通查没问题） */
@@ -730,7 +819,9 @@ const RPC = {
   'poker_list_room_replays': rpcListRoomReplays,
   'poker_purge_room': rpcPurgeRoom,
   'poker_handover_host': rpcHandoverHost,
-  'poker_take_seat': rpcTakeSeat
+  'poker_take_seat': rpcTakeSeat,
+  'poker_set_stack': rpcSetStack,
+  'poker_queue': rpcQueue
 };
 
 /* ---------------- db 查询分发 ---------------- */

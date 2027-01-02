@@ -106,7 +106,20 @@ class TableScene extends Scene {
     this.ready = false;
     // 0.8.5：牌局中观战态 / 带入筹码选择弹层 / 本次入座带入额
     this._spectating = false;
+    // 0.8.7：观战实况镜像标志 / 对局中顶替机器人位的待接管队列 / 最近一次轮询行
+    this.spectatorMirror = false;
+    this._botTakeoverQueue = {};
+    this._lastRows = [];
     this.seatModal = null;
+    // 0.8.7+：二次加买弹层 / 满座排队 / 对局中途换座与待生效带入
+    this.buyinModal = null;
+    this.queueRank = 0;
+    this.queueTotal = 0;
+    this.openSeatCount = 0;
+    this._queueNotified = false;
+    this._midgameMove = null;
+    this._pendingStack = {};
+    this._knownRowStack = {};
     this._seatBuyIn = 0;
     this._lastAppliedSeq = null;
     // 好友端 diff 驱动的动作标签上一帧基线（loadSnapshot 前缓存，diff 后更新）。
@@ -461,6 +474,11 @@ class TableScene extends Scene {
         return;
       }
     }
+    // 0.8.7：对局中顶替机器人位的真人，在本手结算后、下一手发牌前接管座位
+    if (this._applyBotTakeover) this._applyBotTakeover();
+    // 0.8.7+：对局中途换座重绑锚位 + 二次加买在下一手发牌前生效
+    if (this._applyMidgameMove) this._applyMidgameMove();
+    if (this._applyPendingStack) this._applyPendingStack();
     const res = this.game.startHand();
     if (!res.ok) {
       // 本手根本没开成（在座不足 2 人）：SNG 下绝不能走 _sngDetectEliminations /

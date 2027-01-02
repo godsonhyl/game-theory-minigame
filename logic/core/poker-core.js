@@ -1702,11 +1702,15 @@
      */
     game.loadSnapshot = function (snap, myRoomSeat, opts) {
       if (!snap || !Array.isArray(snap.players)) return false;
+      // 0.8.7 观战实况镜像：观战者没有「我」的座位，保持房间座位号恒等映射，
+      // 牌桌环与空位命中区都直接用房间座位号，点空位即可带入筹码入座；
+      // 不回填本机底牌、不改写日志座位号、不下发行动合法性。
+      const spec = !!(opts && opts.spectator);
       const roomSeats = snap.players.map(p => p.seat).sort((a, b) => a - b);
       const remap = {};
       let nextLocal = 1;
       roomSeats.forEach(s => {
-        remap[s] = (s === myRoomSeat) ? 0 : nextLocal++;
+        remap[s] = spec ? s : (s === myRoomSeat ? 0 : nextLocal++);
       });
       const loc = s => (s === undefined || s === null || s < 0) ? -1 : (remap[s] !== undefined ? remap[s] : -1);
 
@@ -1715,7 +1719,7 @@
       // 同一手内保留本机已知的自己的两张底牌（只影响本地显示，不改快照下发口径）。
       const prevMe = Array.isArray(game.players)
         ? game.players.find(p => p && p.seat === 0) : null;
-      const sameHandPrev = !!(prevMe && Array.isArray(prevMe.hole) && prevMe.hole.length === 2
+      const sameHandPrev = !spec && !!(prevMe && Array.isArray(prevMe.hole) && prevMe.hole.length === 2
         && Number(game.handNo) > 0 && Number(game.handNo) === Number(snap.handNo));
       const prevMyHole = sameHandPrev ? prevMe.hole.slice(0, 2) : null;
 
@@ -1775,7 +1779,7 @@
         });
       }
       // 房主下发的合法性（供「轮到我了」时直接用，本地镜像算不出 canRaise）
-      game.remoteLegal = (opts && opts.legal && loc(opts.legal.seat) === 0) ? opts.legal : null;
+      game.remoteLegal = (!spec && opts && opts.legal && loc(opts.legal.seat) === 0) ? opts.legal : null;
 
       /* -------- 日志回填（好友镜像端 game.log 不再恒空） -------- */
       // 文本里的房座位号 → 本地座位号：`座位2` 要换成镜像端的 `座位0`（我）。
@@ -1783,6 +1787,7 @@
       // 映射再 join 回去；不在 players 里、不认识的座位（被踢后才广播的残留日志
       // 等）保留原数字，避免把历史日志改写成无中生有的位号。
       const remapLogText = function (text) {
+        if (spec) return String(text);
         return String(text).replace(/座位(\d+(?:、\d+)*)/g, function (m, digits) {
           return '座位' + digits.split('、').map(function (n) {
             const local = loc(Number(n));

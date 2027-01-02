@@ -183,17 +183,61 @@ async function handoverHost(roomNo) {
  * 好友房换座 / 中途入座（0.8.5）。
  * seat=-1 站起观战；seat>=0 坐到该空位；buyin 为带入筹码（SNG 服务端固定 2000，
  * 现金房 500..50000，缺省回落行内 stack）。
- * 服务端事务化 CAS 校验占位/机器人位/对局阶段，并写回 stack 列；0.8.6 起权威端
+ * 服务端事务化 CAS 校验占位/对局阶段，并写回 stack 列；0.8.6 起权威端
  * （房主/接管者）同样可站起并选任意空位，权威身份按 host_uid 而非座位号判定；
- * 返回 { ok, seat, buyin?, pending?, reason? }；客户端不得直接写自己的 seat 列绕过校验。
- * 对局中（playing）只接受尚未入座的观战者入座（返回 pending:true，下一手入座）。
+ * 0.8.7 起机器人占位也可直接顶替，返回 replacedBot:true（等待室立即生效、
+ * 对局中本手由机器人打完下一手接管）；
+ * 0.8.7+ 已参战玩家也可对局中站起/换座（本手原位按弃牌，新位下一手按盲位规则转正；
+ * opts.carry 传引擎当前筹码避免行 stack 过期）；满座站起自动排入 queue_at，空位按排队
+ * 先后优先分配（queue_wait）。
+ * 返回 { ok, seat, buyin?, pending?, replacedBot?, moved?, queued?, queue?, reason? }；
+ * 客户端不得直接写 seat 列绕过校验。
  */
-async function takeSeat(roomNo, seat, buyin) {
+async function takeSeat(roomNo, seat, buyin, opts) {
   const params = { p_room: roomNo, p_seat: Number(seat) };
-  if (buyin !== undefined && buyin !== null && Number(buyin) > 0) params.p_buyin = Number(buyin);
+  if (opts && opts.carry !== undefined && opts.carry !== null && Number.isFinite(Number(opts.carry))) {
+    params.p_carry = Number(opts.carry);
+  } else if (buyin !== undefined && buyin !== null && Number(buyin) > 0) params.p_buyin = Number(buyin);
   const r = await cloud.database.rpc('poker_take_seat', params);
   if (r && r.error) throw new Error(r.error.message || '换座失败');
   return (r && r.data) || null;
+}
+
+/** 二次加买 / 调整带入（现金房）：delta 追加（可负），stack 直接设目标额 */
+async function setStack(roomNo, opts) {
+  const o = opts || {};
+  const params = { p_room: roomNo };
+  if (o.delta !== undefined && o.delta !== null) params.p_delta = Number(o.delta);
+  if (o.stack !== undefined && o.stack !== null) params.p_stack = Number(o.stack);
+  const r = await cloud.database.rpc('poker_set_stack', params);
+  if (r && r.error) throw new Error(r.error.message || '调整带入失败');
+  return (r && r.data) || null;
+}
+
+/** 满座排队候位：on=true 入队，false 取消 */
+async function setQueue(roomNo, on) {
+  const r = await cloud.database.rpc('poker_queue', { p_room: roomNo, p_queue: !!on });
+  if (r && r.error) throw new Error(r.error.message || '排队失败');
+  return (r && r.data) || null;
+}
+
+/** 排队顺序（seat=-1 且带 queue_at 的在线行，按时间升序，同毫秒按 uid 确定性排序） */
+function queueOrder(rows, nowMs) {
+  const now = nowMs || Date.now();
+  return (rows || [])
+    .filter(r => r && Number(r.seat) === -1 && r.queue_at && isOnline(r, now))
+    .map(r => ({
+      owner_id: r.owner_id, name: r.name || '', queue_at: r.queue_at,
+      ts: Date.parse(r.queue_at) || 0
+    }))
+    .sort((a, b) => a.ts - b.ts || String(a.owner_id).localeCompare(String(b.owner_id)))
+    .map((r, i) => Object.assign(r, { rank: i + 1 }));
+}
+
+/** 我在队列中的名次（0 = 未排队） */
+function queueRankOf(rows, uid, nowMs) {
+  const mine = queueOrder(rows, nowMs).find(r => r.owner_id === uid);
+  return mine ? mine.rank : 0;
 }
 
 /** 好友标记「准备就绪」：存下一手手数，跨手天然自清理 */
@@ -372,6 +416,8 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
     if (rank(r) > rank(cur)) liveBySeat[s] = r;
   });
   const broadcast = (hostState && hostState.kind === 'waiting' && Array.isArray(hostState.seats)) ? hostState.seats : [];
+  const qRank = {};
+  queueOrder(rows, now).forEach(q => { qRank[q.owner_id] = q.rank; });
   const out = [];
   for (let i = 0; i < maxSeats; i++) {
     const row = liveBySeat[i];
@@ -387,7 +433,9 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
       isBot: !row && !!bc && bc.kind === 'bot',
       isMe: !!row && Number(row.seat) === Number(mySeat),
       // 买入额：0 表示未指定（上层回落到默认买入）。机器人为 0。
-      stack: (row && Number(row.stack)) || 0
+      stack: (row && Number(row.stack)) || 0,
+      queued: !!(row && row.queue_at && Number(row.seat) === -1),
+      queueRank: (row && qRank[row.owner_id]) || 0
     });
   }
   return out;
@@ -395,6 +443,8 @@ function buildWaitLayout(rows, hostState, maxSeats, mySeat, nowMs, hostUid) {
 
 module.exports = {
   T_SEATS, SYNC, configure,
-  join, moveSeat, heartbeat, leave, pushAction, publishState, handoverHost, takeSeat, markReadyRow, poll,
-  isOnline, activeSeats, hostRow, hostStateOf, hostStatus, pendingActions, readySeats, buildWaitLayout
+  join, moveSeat, heartbeat, leave, pushAction, publishState, handoverHost,
+  takeSeat, setStack, setQueue, markReadyRow, poll,
+  isOnline, activeSeats, hostRow, hostStateOf, hostStatus, pendingActions,
+  readySeats, queueOrder, queueRankOf, buildWaitLayout
 };

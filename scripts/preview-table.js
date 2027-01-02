@@ -563,35 +563,57 @@ function main() {
   const s16 = makeScene(g16, { logExpanded: true });
   render('16-log-expanded', s16.scene, outDir);
 
-  // 17) 牌局进行中观战（0.8.5）：新入房者停在等待室网格，看实况占位，点空位带入入座
-  const g17 = newGame(6, { seed: 67 });
-  const wait17 = [
-    { seat: 0, name: '房主', isMe: false, isBot: false, occupied: true, ready: true, isHost: true },
-    { seat: 1, name: '好友甲', isMe: false, isBot: false, occupied: true, ready: true },
-    { seat: 2, name: '好友乙', isMe: false, isBot: false, occupied: true, ready: false },
-    { seat: 3, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true },
-    { seat: 4, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true },
-    { seat: 5, name: '', isMe: false, isBot: false, occupied: false, ready: false, empty: true }
-  ];
+  // 17) 牌局进行中观战（0.8.7）：只读实况牌桌（公共牌/注码/动作同步，底牌全隐藏），
+  //     空位与机器人位可点带入筹码入座，下一手按盲位规则加入
+  const g17 = newGame(4, { seed: 67 });
+  playTo(g17, 3);
+  g17.players.forEach(p => { p.hole = []; });   // 观战端清空底牌
   const s17 = makeScene(g17, {
-    mode: 'friend', room: '541203', phase: 'waiting', host: false, myRoomSeat: -1,
-    ready: false, sngMode: false, _spectating: true, roomEndAt: 0, blindSec: 180,
-    waitSeats: wait17, seatModal: null,
-    seatClickable(s) { return !s.occupied; },
+    mode: 'friend', room: '541203', phase: 'playing', host: false, myRoomSeat: -1,
+    seatCount: 6, remoteMode: true, spectatorMirror: true, _spectating: true,
+    ready: false, sngMode: false, roomEndAt: 0, blindSec: 180,
+    seatModal: null,
+    seatClickable(s) { return !s.occupied || !!s.isBot; },
     pickSeat() {}, standUp() {}, takeSeat() {}, cancelPickSeat() {}
   });
   render('17-friend-spectating', s17.scene, outDir);
 
-  // 18) 带入筹码选择弹层（现金房点空位后弹出三档 1000/2000/5000）
+  // 18) 观战带入筹码选择弹层（现金房点空位/机器人位后弹出三档 1000/2000/5000）
   const s18 = makeScene(g17, {
-    mode: 'friend', room: '541203', phase: 'waiting', host: false, myRoomSeat: -1,
-    ready: false, sngMode: false, _spectating: true, roomEndAt: 0, blindSec: 180,
-    waitSeats: wait17,
-    seatModal: { seat: 3, options: [1000, 2000, 5000] },
-    seatClickable(s) { return !s.occupied; },
+    mode: 'friend', room: '541203', phase: 'playing', host: false, myRoomSeat: -1,
+    seatCount: 6, remoteMode: true, spectatorMirror: true, _spectating: true,
+    ready: false, sngMode: false, roomEndAt: 0, blindSec: 180,
+    seatModal: { seat: 4, options: [1000, 2000, 5000] },
+    seatClickable(s) { return !s.occupied || !!s.isBot; },
     pickSeat() {}, standUp() {}, takeSeat() {}, cancelPickSeat() {}
   });
   render('18-seat-buyin-modal', s18.scene, outDir);
+
+  // 19) 二次加买弹层（0.8.7+，好友现金房顶栏「加买」入口）
+  const s19 = makeScene(newGame(6, { seed: 71 }), {
+    mode: 'friend', room: '541203', phase: 'playing', host: false, myRoomSeat: 0,
+    seatCount: 6, ready: false, sngMode: false, roomEndAt: 0, blindSec: 180,
+    buyIn: 3000, buyinModal: { options: [1000, 2000, 5000] },
+    openBuyInModal() {}, applyBuyIn() {}, cancelBuyInModal() {}
+  });
+  render('19-buyin-topup-modal', s19.scene, outDir);
+
+  // 20) 满座排队候位（0.8.7+，等待室满座且我候位第 2 位）
+  const wait20 = [
+    { seat: 0, name: '房主', isMe: false, isBot: false, occupied: true, ready: true, isHost: true },
+    { seat: 1, name: '好友甲', isMe: false, isBot: false, occupied: true, ready: true },
+    { seat: 2, name: '好友乙', isMe: false, isBot: false, occupied: true, ready: false },
+    { seat: 3, name: '好友丙', isMe: false, isBot: false, occupied: true, ready: false }
+  ];
+  const s20 = makeScene(newGame(4, { seed: 73 }), {
+    mode: 'friend', room: '541203', phase: 'waiting', host: false, myRoomSeat: -1,
+    seatCount: 4, ready: false, sngMode: false, roomEndAt: 0, blindSec: 180,
+    _spectating: false, waitSeats: wait20, queueRank: 2, queueTotal: 2, openSeatCount: 0,
+    openBuyInModal() {}, toggleQueue() {},
+    seatClickable(s) { return !s.occupied; },
+    pickSeat() {}, standUp() {}
+  });
+  render('20-friend-waitlist', s20.scene, outDir);
 
   console.log('\n输出目录：' + outDir);
 }

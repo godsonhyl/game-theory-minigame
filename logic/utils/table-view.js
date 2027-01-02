@@ -141,6 +141,9 @@ function handSettlement(game, opts) {
   const result = game && game.result;
   if (!result || !Array.isArray(game.players)) return null;
   const revealMucked = !!(opts && opts.revealMucked);
+  // 0.8.7 观战实况镜像：观战者没有自己的座位，不能把房间 0 号位当成「我」
+  // （既会误标「（我）」，也会借 seat===0 泄露该真人的底牌）。
+  const spectator = !!(opts && opts.spectator);
   const awardBySeat = {};
   (result.awards || []).forEach(a => {
     const s = Number(a && a.seat);
@@ -161,7 +164,7 @@ function handSettlement(game, opts) {
     if (p.folded && committed <= 0 && awarded <= 0 && (Number(p.stack) || 0) <= 0) return;
     const ev = evals[seat];
     // 底牌可见性：我 / 已亮牌 / 单机允许看弃牌
-    const exposed = seat === 0 || revealMucked
+    const exposed = (!spectator && seat === 0) || revealMucked
       || !!(game.showdownReveal && game.showdownReveal[seat]);
     let hole = null;
     if (exposed && Array.isArray(p.hole) && p.hole.length === 2) {
@@ -174,7 +177,7 @@ function handSettlement(game, opts) {
       committed,
       awarded,
       net: awarded - committed,
-      isMe: seat === 0,
+      isMe: !spectator && seat === 0,
       isWinner: !!winSet[seat],
       folded: !!p.folded,
       handName: (ev && ev.name) || '',

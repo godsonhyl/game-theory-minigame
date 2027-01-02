@@ -21,14 +21,14 @@ const { renderCoach, oppCardLayout, renderOppCard, renderCoachModal } = require(
  * 好友房空位：只画一个虚线感（低透明度描边）的空座位槽 + 「空位」字，
  * 不挂名字/筹码/倒计时/长按，避免空椅子看着像在座玩家。
  */
-function drawEmptySeat(g, pos) {
+function drawEmptySeat(g, pos, label) {
   const w = 84, h = 34;
   const x = pos.x - w / 2, y = pos.y - h / 2;
   g.save();
   g.globalAlpha = 0.55;
   W.roundRect(g, x, y, w, h, 10, 'rgba(8,20,16,0.42)', 'rgba(214,178,104,0.30)', 1);
   g.restore();
-  W.text(g, '空位', pos.x, pos.y + 4, {
+  W.text(g, label || '空位', pos.x, pos.y + 4, {
     size: theme.font.xs, color: 'rgba(214,178,104,0.55)', align: 'center'
   });
 }
@@ -58,12 +58,24 @@ function renderTable(g, input, scene) {
   const title = scene.mode === 'friend'
     ? '好友房 · ' + (scene.room || '') + (scene.sngMode ? ' · SNG' : '')
     : (scene.mode === 'sng' ? 'SNG 淘汰赛' : 'AI 对战 · ' + levelName(scene.level));
+  const extras = [];
+  // 0.8.7+ 二次加买 / 满座候位：顶栏常驻入口，等待室与牌局中均可点
+  if (scene.mode === 'friend' && !scene.sngMode && scene.myRoomSeat >= 0 && scene.openBuyInModal) {
+    extras.push({ label: '加买', w: 56, onClick: () => scene.openBuyInModal() });
+  }
+  if (scene.mode === 'friend' && scene.myRoomSeat < 0 && scene.openSeatCount === 0 && scene.toggleQueue) {
+    extras.push({
+      label: scene.queueRank > 0 ? ('候位' + scene.queueRank) : '候位', w: 68,
+      onClick: () => scene.toggleQueue()
+    });
+  }
+  extras.push({ label: '聊', onClick: () => scene.openChat() });
   W.topBar(g, hit, title, {
     // 手数/街面/盲注/剩余时长收进副标题，把桌面中央让给公共牌与底池
     sub: tableSubtitle(scene),
     right: '设置',
     onRight: () => scene.openSettings(),
-    extras: [{ label: '聊', onClick: () => scene.openChat() }]
+    extras
   });
 
   if (scene.phase === 'waiting') {
@@ -85,7 +97,49 @@ function renderTable(g, input, scene) {
   // 同步在 game.result 存在时返回 null，这里只是兜住「结算前已打开」的残留）。
   if (scene.oppCard && !handSettling) renderOppCard(g, hit, scene);
   if (scene.seatModal) renderSeatModal(g, hit, scene);
+  if (scene.buyinModal) renderBuyInModal(g, hit, scene);
   if (scene.coachOpen) renderCoachModal(g, hit, scene);
+}
+
+/** 二次加买弹层（0.8.7+，现金房顶栏「加买」入口；对局中加买下一手生效） */
+function renderBuyInModal(g, hit, scene) {
+  const modal = scene.buyinModal;
+  if (!modal) return;
+  const w = 372, h = 236;
+  const x = CX - w / 2, y = 142;
+  g.save();
+  g.fillStyle = 'rgba(4,12,10,0.62)';
+  g.fillRect(0, 0, theme.DESIGN_W, theme.DESIGN_H);
+  g.restore();
+  W.panel(g, x, y, w, h, { radius: 14, fill: 'rgba(10,24,20,0.98)', stroke: C.gold });
+  W.text(g, '二次加买', CX, y + 28, {
+    size: theme.font.lg, weight: '700', color: C.gold, align: 'center'
+  });
+  W.text(g, '当前带入 ' + (scene.buyIn || 0) + ' · 追加筹码（上限 50000）',
+    CX, y + 52, { size: theme.font.xs, color: C.muted, align: 'center' });
+  const opts = modal.options || [1000, 2000, 5000];
+  const bw = 104, gap = 12;
+  const totalW = opts.length * bw + (opts.length - 1) * gap;
+  const bx0 = CX - totalW / 2;
+  opts.forEach((v, i) => {
+    const bx = bx0 + i * (bw + gap);
+    W.button(g, hit, {
+      x: bx, y: y + 76, w: bw, h: 60, label: '+' + v, fontSize: theme.font.lg,
+      variant: 'gold', tag: 'buyin:add:' + v,
+      onClick: () => scene.applyBuyIn(v)
+    });
+    W.text(g, Math.round(v / 20) + 'BB', bx + bw / 2, y + 122, {
+      size: theme.font.xs, color: C.dim, align: 'center'
+    });
+  });
+  W.text(g, scene.phase === 'playing' ? '对局中加买：下一手发牌前生效'
+    : '等待室加买：立即更新开局带入', CX, y + 152, {
+    size: theme.font.xs, color: C.goldDim, align: 'center'
+  });
+  W.button(g, hit, {
+    x: CX - 70, y: y + 176, w: 140, h: 34, label: '取消', variant: 'ghost',
+    tag: 'buyin:cancel', onClick: () => scene.cancelBuyInModal()
+  });
 }
 
 /**
@@ -174,9 +228,19 @@ function renderGame(g, hit, scene) {
   const betChips = [];
   const tags = actionTagEntries(game);
   // 按 p.seat 取座位锚点（座位号可能不连续，引擎 players 数组下标不等于 seat）。
+  // 0.8.7 观战实况镜像：观战者没有「我」的座位，所有座位（含房间 0 号）一律
+  // 按对手口径渲染牌背，行动栏与长按读数卡都不开放。
+  const spec = !!scene.spectatorMirror;
+  let specOpenCount = 0;
+  const specEmptyHit = (roomSeat, pos) => {
+    if (!spec || game.result || !scene.seatClickable || !scene.seatClickable({ seat: roomSeat, empty: true })) return;
+    specOpenCount++;
+    hit.addHit(pos.x - 42, pos.y - 17, 84, 34,
+      () => scene.pickSeat(roomSeat), { tag: 'spectator:seat:' + roomSeat });
+  };
   game.players.forEach((p) => {
     const pos = positions[p.seat] || positions[0];
-    const isMe = p.seat === 0;
+    const isMe = p.seat === 0 && !spec;
     const w = isMe ? SEAT.meW : SEAT.oppW;
     const h = isMe ? SEAT.meH : SEAT.oppH;
     const x = pos.x - w / 2;
@@ -188,13 +252,22 @@ function renderGame(g, hit, scene) {
     // 好友房空位（房主没加机器人的座位）：画淡描边空座槽就跳过，
     // 免得空椅子被当成在座玩家去长按看读数。0.8.5 中途入座待转正者画「待入座」。
     if (!isMe && scene.mode === 'friend' && p.sittingOut) {
-      drawEmptySeat(g, pos);
+      const canSit = spec && !game.result && !p.pendingJoin
+        && scene.seatClickable && scene.seatClickable({ seat: p.seat, empty: true });
+      drawEmptySeat(g, pos, canSit ? '空位·入座' : '空位');
       if (p.pendingJoin) {
         W.text(g, '待入座', pos.x, pos.y + 21, {
           size: theme.font.xs, color: C.gold, align: 'center'
         });
       }
+      if (canSit) specEmptyHit(p.seat, pos);
       return;
+    }
+
+    // 0.8.7 观战实况：机器人位也可点顶替，本手机器人打完、下一手真人接管
+    if (spec && !game.result && !p.pendingJoin && !p.isHuman && scene.seatClickable &&
+        scene.seatClickable({ seat: p.seat, isBot: true, occupied: true })) {
+      hit.addHit(x, y, w, h, () => scene.pickSeat(p.seat), { tag: 'spectator:bot:' + p.seat });
     }
 
     // 赢家外框：只有摊牌赢家套绿框；当前行动者靠面板自己的金色描边 + 头像金环
@@ -207,8 +280,9 @@ function renderGame(g, hit, scene) {
     let visibleHole = null;
     if (isMe && hole.length) visibleHole = hole;
     else if (game.result && game.showdownReveal && game.showdownReveal[p.seat]) visibleHole = hole;
-    // 对手的牌先画：面板随后盖住牌底 8px，形成「牌插在牌座里」的层次
-    if (!isMe && hole.length) {
+    // 对手的牌先画：面板随后盖住牌底 8px，形成「牌插在牌座里」的层次。
+    // 观战端非摊牌座位的 hole 已清空，用 holeCount/2 画牌背占位。
+    if (!isMe && (hole.length || (spec && (p.holeCount || 2)))) {
       const cx0 = pos.x - SEAT.oppCardW - 1;
       for (let k = 0; k < 2; k++) {
         const code = visibleHole && visibleHole[k] !== undefined ? P.cardToCode(visibleHole[k]) : 'back';
@@ -353,6 +427,19 @@ function renderGame(g, hit, scene) {
     }
   });
 
+  // 0.8.7 观战实况：快照按房间座位号恒等映射，没有出现在 players 里的座位
+  // 就是纯空位，补画虚线空座槽并注册「点空位带入筹码入座」命中区。
+  if (spec && scene.mode === 'friend') {
+    const inGame = {};
+    game.players.forEach(p => { inGame[p.seat] = true; });
+    for (let s = 0; s < scene.seatCount; s++) {
+      if (inGame[s]) continue;
+      const pos = positions[s];
+      drawEmptySeat(g, pos, game.result ? '空位' : '空位·入座');
+      specEmptyHit(s, pos);
+    }
+  }
+
   // 下注胶囊：统一在所有座位之上绘制（9 人桌斜向座位挨得近，先画会被邻座底牌盖掉）
   betChips.forEach(c => chipAt(g, c.cx, c.y, String(c.amount), {
     size: theme.font.xs, h: 18,
@@ -396,18 +483,28 @@ function renderGame(g, hit, scene) {
   // ── 行动栏 ──
   // 好友端也要能操作：动作经 roomSync.pushAction 上行，由房主权威端应用。
   // 仅在牌局进行中（phase==='playing'）且轮到我时渲染，结算/等待阶段不显示。
-  if (!game.result && game.actionSeat === 0 && scene.phase === 'playing') {
+  if (!spec && !game.result && game.actionSeat === 0 && scene.phase === 'playing') {
     renderActionBar(g, hit, scene);
   }
+  // 0.8.7 观战实况镜像：只读牌桌，点空位带入筹码入座（下一手按盲位规则加入）
+  if (spec && !game.result && scene.phase === 'playing') {
+    W.text(g, specOpenCount > 0
+      ? (scene.queueRank === 1 ? '观战中 · 轮到你了，点空位或机器人位带入入座'
+        : '观战中 · 点空位或机器人位带入筹码入座，下一手加入')
+      : (scene.queueRank > 0 ? ('观战中 · 牌桌已满，候位第 ' + scene.queueRank + ' 位，空位将优先通知')
+        : '观战中 · 牌桌已满，点右上角「候位」排队等空位'), CX, 402, {
+      size: theme.font.xs, color: (specOpenCount > 0 || scene.queueRank > 0) ? C.gold : C.goldDim, align: 'center'
+    });
+  }
   // 站起观战中的提示（不占行动栏位置：站起时本人已弃牌，行动栏本来就不显示）
-  if (scene.sittingOut && !game.result && scene.phase === 'playing') {
+  if (!spec && scene.sittingOut && !game.result && scene.phase === 'playing') {
     W.text(g, '观战中 · 右上角设置可坐下', CX, 300, {
       size: theme.font.xs, color: C.goldDim, align: 'center'
     });
   }
   // 0.8.5 中途入座：已坐下、等下一手转正（或本手落在小盲位顺延一手）
   const meP = (game.players || []).filter(p => p.seat === 0)[0];
-  if (scene.mode === 'friend' && meP && meP.pendingJoin && !game.result && scene.phase === 'playing') {
+  if (!spec && scene.mode === 'friend' && meP && meP.pendingJoin && !game.result && scene.phase === 'playing') {
     W.text(g, '已入座 · 等待下一手入座', CX, 300, {
       size: theme.font.xs, color: C.gold, align: 'center'
     });
@@ -628,12 +725,17 @@ function renderWaiting(g, hit, scene) {
     // （放在房号行下方那一行，不挤座位列表；座位列表起始行固定在 y+112）
     const seated = (scene.waitSeats || [])
       .filter(s => s && (s.isBot || (s.occupied !== false && !s.empty))).length;
-    if (scene._spectating) {
-      W.text(g, '牌局进行中 · 观战中：点空位带入筹码入座，下一手加入', CX, y + 58, {
+    if (scene.queueRank > 0) {
+      W.text(g, scene.openSeatCount > 0
+        ? ('轮到你了 · 点空位或机器人位带入入座（候位第 1 位）')
+        : ('候位中 · 第 ' + scene.queueRank + ' 位' + (scene.queueTotal > 1 ? '（共 ' + scene.queueTotal + ' 人）' : '') + '，有空位优先通知'),
+      CX, y + 58, { size: theme.font.xs, color: C.gold, align: 'center' });
+    } else if (scene._spectating) {
+      W.text(g, '观战中 · 点空位或机器人位带入筹码，下一手加入', CX, y + 58, {
         size: theme.font.xs, color: C.gold, align: 'center'
       });
     } else if (scene.host && scene.myRoomSeat < 0) {
-      W.text(g, '点任意空位可重新入座（仍主持本桌）', CX, y + 58, {
+      W.text(g, '点任意空位或机器人位可重新入座（仍主持本桌）', CX, y + 58, {
         size: theme.font.xs, color: C.goldDim, align: 'center'
       });
     } else if (scene.host && seated <= 1) {
@@ -641,12 +743,13 @@ function renderWaiting(g, hit, scene) {
         size: theme.font.xs, color: C.goldDim, align: 'center'
       });
     } else if (scene.host) {
-      W.text(g, '点其他空位可换座 · 点自己可站起（仍主持本桌）', CX, y + 58, {
+      W.text(g, '点空位换座 · 点机器人位可顶替 · 点自己站起', CX, y + 58, {
         size: theme.font.xs, color: C.goldDim, align: 'center'
       });
     } else {
-      W.text(g, scene.myRoomSeat >= 0 ? '点其他空位可换座 · 点自己可站起' : '点空位入座，坐下后可准备',
-        CX, y + 58, { size: theme.font.xs, color: C.goldDim, align: 'center' });
+      W.text(g, scene.myRoomSeat >= 0 ? '点其他空位可换座 · 点自己可站起'
+        : '点空位或机器人位入座，坐下后可准备',
+      CX, y + 58, { size: theme.font.xs, color: C.goldDim, align: 'center' });
     }
   } else {
     W.text(g, scene.sngMode
@@ -678,13 +781,16 @@ function renderWaiting(g, hit, scene) {
     // 兼容两种布局对象（_buildWaitSeats 带 empty、buildWaitLayout 带 occupied）
     const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
     const ready = occupied && (s.ready || s.isMe);
-    const clickable = !occupied && scene.seatClickable && scene.seatClickable(s);
+    const clickable = !!scene.seatClickable && scene.seatClickable(s);
+    const botTakeover = !!s.isBot && clickable;
     const canStand = occupied && !!s.isMe && scene.mode === 'friend'
       && scene.phase === 'waiting' && !scene._spectating;
     // 0.8.5：空位可点入座、点自己可站起（换座 = 直接点另一个空位）；
     // 0.8.6：房主同样可站起/换任意空位（主持权绑定 uid 不绑定座位）；
-    // 牌局进行中观战态不注册「站起」，只开放空位入座。
-    const statusText = !occupied ? (clickable ? '点击入座' : '空位')
+    // 0.8.7：机器人占位也可点顶替（等待室立即生效，对局中下一手接管）；
+    // 牌局进行中观战态不注册「站起」，只开放空位/机器人位入座。
+    const statusText = botTakeover ? '顶替机器人'
+      : !occupied ? (clickable ? '点击入座' : '空位')
       : canStand ? '站起'
         : (s.isHost ? '主持' : (ready ? '已准备' : (s.isBot ? '机器人' : '等待中')));
     W.text(g, statusText, clickable ? sx + w / 2 : sx + w - 10, sy + h / 2, {
@@ -725,7 +831,17 @@ function renderWaiting(g, hit, scene) {
   }
 
   if (scene.mode === 'friend') {
-    if (scene._spectating) {
+    if (scene.myRoomSeat < 0 && scene.queueRank > 0) {
+      W.button(g, hit, {
+        x: x + 40, y: y + 236, w: 150, h: 34, label: '取消排队', variant: 'ghost',
+        onClick: () => scene.toggleQueue && scene.toggleQueue()
+      });
+    } else if (scene.myRoomSeat < 0 && scene.openSeatCount === 0 && scene.toggleQueue) {
+      W.button(g, hit, {
+        x: x + 40, y: y + 236, w: 150, h: 34, label: '排队候位', variant: 'gold',
+        onClick: () => scene.toggleQueue()
+      });
+    } else if (scene._spectating) {
       // 牌局进行中观战：未入座不能准备，先点空位带入筹码入座
       W.button(g, hit, {
         x: x + 40, y: y + 236, w: 150, h: 34, label: '先选空位入座', disabled: true

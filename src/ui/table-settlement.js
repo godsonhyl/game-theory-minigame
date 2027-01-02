@@ -87,7 +87,9 @@ function renderHandSettlement(g, hit, scene) {
   // 单机 AI / SNG 桌展示弃牌者底牌（方便复盘 AI 为什么弃牌）；好友房保持
   // muck 礼仪（只亮我 + 摊牌已亮牌者），不在结算单里泄露好友弃掉的牌。
   const revealMucked = scene.mode === 'ai' || scene.mode === 'sng';
-  const data = tableView.handSettlement(game, { revealMucked });
+  const data = tableView.handSettlement(game, {
+    revealMucked, spectator: !!scene.spectatorMirror
+  });
   if (!data || !data.rows.length) return;
   const L = handSettlementLayout(data.rows.length);
   // 跳过结算：点结算单/遮罩任意处（顶栏以下）立即开下一手。命中区必须先于底部
