@@ -14,22 +14,16 @@ const { BOT_NAMES, SNG_BLIND_SEC, HAND_END_DELAY_MS, TICK_MAX, sngBlindBb } = re
 function install(TableScene) {
   Object.assign(TableScene.prototype, {
   /**
-   * 0.8.5 等待室换座：点空位坐下，或直接从当前座位换到任意空位；seat=-1 站起。
-   * 座位号由服务端 poker_take_seat 事务化 CAS 决定，客户端只提交意图、不预占，
-   * 避免「本地已坐下 / 云端被别人抢走」的分叉。权威端座位固定（其本地引擎以
-   * 「我=本地 0 号位」建局并按房间座位号广播，换座会破坏反映射口径）。
-   */
-  /**
-   * 0.8.5 等待室换座 + 牌局中途入座。
+   * 0.8.5 等待室换座 + 牌局中途入座；0.8.6 放宽到房主/接管者。
    * 等待室：点空位坐下 / 直接从当前座位换到任意空位 / seat=-1 站起。
    * 对局中：观战（未入座）状态可点空位入座并带入筹码，坐下后下一手入座，
    *        已参战玩家不能换座/站起（等回到等待室再换）。
    * 座位号由服务端 poker_take_seat 事务化 CAS 决定，客户端只提交意图、不预占。
-   * 权威端座位固定（其本地引擎以「我=本地 0 号位」建局并按房间座位号广播）。
+   * 权威端仍以「我=本地 0 号位」建局，换座时通过 host-mirror 把本地 0 锚定的
+   * 房间空位换到新座位（只交换两个空位，在局玩家的本地↔房间映射不变）。
    */
   async takeSeat(seat, buyin) {
     if (this.mode !== 'friend' || this.destroyed || this.leaving) return;
-    if (this.host) { this.router.toast('主持位固定，无法换座'); return; }
     const s = Number(seat);
     if (!Number.isInteger(s) || s < -1 || s >= this.seatCount) return;
     // 对局中（含观战态）：观战者可入座；已参战者不能换座/站起；已入座但尚未轮到
@@ -59,8 +53,10 @@ function install(TableScene) {
         }
         this._seatBuyIn = this.buyIn;
         this.seatModal = null;
+        if (this.host) this._applyHostSeatChange(s);
+        this._spectating = this.myRoomSeat < 0 && (this.phase === 'playing' || this.phase === 'result');
         const mid = res.pending === true || this.phase !== 'waiting' || this._spectating;
-        this.router.toast(s < 0 ? '已站起，点空位可重新入座'
+        this.router.toast(s < 0 ? (this.host ? '已站起观战，点任意空位可重新入座（仍主持本桌）' : '已站起，点空位可重新入座')
           : (mid ? ('已入座 ' + res.seat + ' 号位 · 带入 ' + this.buyIn + ' · 下一手自动加入')
             : ('已入座 ' + res.seat + ' 号位 · 带入 ' + this.buyIn)));
         await this._pollFriend();       // 立刻刷新等待室布局，不等下一轮轮询
@@ -91,45 +87,85 @@ function install(TableScene) {
    * takeSeat(seat, buyin)；SNG 固定 2000 直接入座（等额买入是赛制要求）。
    */
   pickSeat(seat) {
-    if (this.mode !== 'friend' || this.host) return;
+    if (this.mode !== 'friend') return;
     const s = Number(seat);
     if (!Number.isInteger(s) || s < 0 || s >= this.seatCount) return;
     if (this.sngMode) { this.takeSeat(s, 2000); return; }
     this.seatModal = { seat: s, options: [1000, 2000, 5000] };
   },
   cancelPickSeat() { this.seatModal = null; },
-  /** 某格是否可点（空位且非权威端）：等待室 + 牌局中观战态均开放，渲染层与测试共用 */
+  /**
+   * 权威端换座/站起后更新本地 0 号位与房间座位的锚点映射，并同步引擎里「我」的在座态。
+   * 站起时本地 0 号位 sittingOut（保留 game 与广播权威，不销毁引擎）；
+   * 重新入座时带入 row.stack，对局中置 pendingJoin 由引擎 startHand 按盲位规则转正。
+   */
+  _applyHostSeatChange(seat, myRow) {
+    const s = Number(seat);
+    if (!this._hostSeatMap) {
+      this._hostSeatMap = hostMirror.buildFullSeatMap(s >= 0 ? s : 0, this.seatCount);
+    } else if (s >= 0) {
+      this._hostSeatMap = hostMirror.rebindHostSeat(this._hostSeatMap, s);
+    }
+    this._lastWaitFp = null;
+    this._lastPlayFp = null;
+    this._lastEndedFp = null;
+    const me = this.game && this.game.players ? this.game.players.filter(p => p.seat === 0)[0] : null;
+    if (!me) return;
+    if (s < 0) {
+      me.sittingOut = true;
+      me.pendingJoin = false;
+      return;
+    }
+    const b = myRow && Number(myRow.stack) > 0 ? Number(myRow.stack)
+      : (Number(this._seatBuyIn) > 0 ? Number(this._seatBuyIn) : this.buyIn);
+    me.stack = b;
+    me.buyIn = b;
+    if (this.phase === 'playing') {
+      me.sittingOut = true;
+      me.pendingJoin = true;
+    } else {
+      me.sittingOut = false;
+      me.pendingJoin = false;
+    }
+  },
+  /** 某格是否可点（空位、含权威端）：等待室 + 牌局中观战态均开放，渲染层与测试共用 */
   seatClickable(s) {
-    if (this.mode !== 'friend' || this.host) return false;
+    if (this.mode !== 'friend') return false;
     const allowed = (this.phase === 'waiting' && !this._spectating) || this._spectating;
     if (!allowed) return false;
     const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
     return !occupied && Number(s.seat) >= 0 && Number(s.seat) < this.seatCount;
   },
+  /** 权威端本地座位 → 房间座位（原生房主在 0 号位时恒等；换座后走反映射） */
+  _hostWaitSeat(local) {
+    return this._hostSeatMap ? hostMirror.toRoomSeat(local, this._hostSeatMap) : Number(local);
+  },
   _buildWaitSeats() {
-    // 房主端本地等待室布局：我固定 0 号位、机器人按 this.bots 占 1..bots、其余空位。
-    // 补 seat/isBot/occupied 字段以便渲染层与 _waitState() 同源（guest 端见 room-sync.buildWaitLayout）。
-    const out = [{ seat: 0, name: this._myName(), isMe: true, isBot: false, occupied: true, ready: true, empty: false }];
-    for (let i = 1; i < this.seatCount; i++) {
-      const filled = i <= this.bots;
+    // 权威端本地等待室布局：我=本地 0（myRoomSeat<0 时站起）、机器人=本地 1..bots，
+    // 统一换算成房间座位号，与 _waitState / buildWaitLayout 同源。
+    const out = [];
+    for (let i = 0; i < this.seatCount; i++) {
+      const isMe = i === 0 && this.myRoomSeat >= 0;
+      const filled = i > 0 && i <= this.bots;
       out.push({
-        seat: i,
-        name: filled ? BOT_NAMES[(i - 1) % BOT_NAMES.length] : '',
-        isMe: false, isBot: filled, occupied: filled, ready: filled, empty: !filled
+        seat: this._hostWaitSeat(i),
+        name: isMe ? this._myName() : (filled ? BOT_NAMES[(i - 1) % BOT_NAMES.length] : ''),
+        isMe, isBot: filled, occupied: isMe || filled, ready: isMe || filled, empty: !isMe && !filled
       });
     }
+    out.sort((a, b) => a.seat - b.seat);
     this.waitSeats = out;
   },
   /**
    * 房主广播等待室状态（仅含机器人座位；真人身位来自各自行，buildWaitLayout 合并）。
    * 总是由本地机器人模型生成（this.bots / BOT_NAMES），与 _buildWaitSeats 同源——
    * 不依赖 waitSeats 里残留的 isBot/occupied 字段（guest 端被 buildWaitLayout 覆盖后
-   * 字段形态可能不一致），保证两端口径稳定。
+   * 字段形态可能不一致），保证两端口径稳定。座位号直接输出房间口径。
    */
   _waitState() {
     const seats = [];
     for (let i = 1; i <= this.bots && i < this.seatCount; i++) {
-      seats.push({ seat: i, kind: 'bot', name: BOT_NAMES[(i - 1) % BOT_NAMES.length] });
+      seats.push({ seat: this._hostWaitSeat(i), kind: 'bot', name: BOT_NAMES[(i - 1) % BOT_NAMES.length] });
     }
     return { kind: 'waiting', seats, maxSeats: this.seatCount, bots: this.bots, seq: this._nextSeq() };
   },
@@ -210,10 +246,26 @@ function install(TableScene) {
       } catch (e) { /* 回退 params.host */ }
       this.myUid = uid;
       this.host = (uid && this.roomOwnerUid) ? (uid === this.roomOwnerUid) : !!this.params.host;
-      this.myRoomSeat = this.host ? 0 : -1;
+      // 0.8.6：权威端也能站起/换座，重入时以云端已有行的 seat 为准，不能强写 0
+      // 去抢别人已占的座位；首次进房且 0 号位空闲才默认坐 0。
+      let initialSeat = -1;
+      if (this.host) {
+        const now = Date.now();
+        let preRows = [];
+        try { preRows = await roomSync.poll(this.room); } catch (e) { /* 首建房无行 */ }
+        const mine = preRows.find(r => this.myUid && r.owner_id === this.myUid);
+        if (mine && Number(mine.seat) >= 0 && Number(mine.seat) < this.seatCount) {
+          initialSeat = Number(mine.seat);
+        } else if (!preRows.some(r => Number(r.seat) === 0 && roomSync.isOnline(r, now))) {
+          initialSeat = 0;
+        }
+      }
+      this.myRoomSeat = initialSeat;
+      this._hostSeatMap = this.host
+        ? hostMirror.buildFullSeatMap(initialSeat >= 0 ? initialSeat : 0, this.seatCount) : null;
 
       await roomSync.join(this.room, {
-        seat: this.host ? 0 : -1,
+        seat: initialSeat,
         name: this._myName(),
         isHost: this.host,
         stack: this.buyIn
@@ -366,9 +418,7 @@ function install(TableScene) {
     // 最后才按房间座位全集构造（waiting 态，我=0、其余按房间座位升序）。
     let map = this._mirrorSeatMap || hostMirror.buildSeatMap(snap, this.myRoomSeat);
     if (!map) {
-      map = hostMirror.buildSeatMap(
-        { players: Array.from({ length: this.seatCount }, (_, s) => ({ seat: s })) },
-        this.myRoomSeat);
+      map = hostMirror.buildFullSeatMap(this.myRoomSeat, this.seatCount);
     }
     this._hostSeatMap = map;
     this.roomOwnerUid = this.myUid;
@@ -444,6 +494,51 @@ function install(TableScene) {
       ? Date.now() - (this.blindSec * 1000 - left) : Date.now();
     this.sngBlindCapped = !!st.capped;
     if (this.sngPlaces[0] != null) this.sngPlacement = this.sngPlaces[0];
+  },
+  /**
+   * 权威端按云端自身行同步房间座位与本地↔房间映射（0.8.6）。
+   * 房主站起时座位=-1：冻结当前映射，仅当本地 0 锚定的房间空位被别人占走时
+   * 与另一个空位交换，保证在局玩家的映射始终不变、广播里的座位始终准确。
+   */
+  _syncHostSeat(rows, now) {
+    const me = rows.find(r => this.myUid && r.owner_id === this.myUid);
+    if (!me) return;
+    const s = Number(me.seat);
+    const next = (s >= 0 && s < this.seatCount) ? s : -1;
+    if (!this._hostSeatMap) {
+      this._hostSeatMap = hostMirror.buildFullSeatMap(next >= 0 ? next : 0, this.seatCount);
+    }
+    if (next !== this.myRoomSeat) {
+      if (next >= 0) this._applyHostSeatChange(next, me);
+      this.myRoomSeat = next;
+      this._lastWaitFp = null;
+      this._lastPlayFp = null;
+      this._lastEndedFp = null;
+    }
+    if (next < 0) {
+      const occupied = {};
+      rows.forEach(r => {
+        if (r.owner_id !== this.myUid && Number(r.seat) >= 0 && roomSync.isOnline(r, now)) {
+          occupied[Number(r.seat)] = true;
+        }
+      });
+      const g = this.game;
+      if (g && g.players) {
+        g.players.forEach(p => {
+          if (p.seat > 0 && !p.isHuman && !p.sittingOut) {
+            const rs = hostMirror.toRoomSeat(p.seat, this._hostSeatMap);
+            if (rs >= 0) occupied[rs] = true;
+          }
+        });
+      }
+      const fixed = hostMirror.rebindEmptyAnchor(this._hostSeatMap, Object.keys(occupied), this.seatCount);
+      if (fixed !== this._hostSeatMap) {
+        this._hostSeatMap = fixed;
+        this._lastWaitFp = null;
+        this._lastPlayFp = null;
+      }
+    }
+    this._spectating = this.myRoomSeat < 0 && (this.phase === 'playing' || this.phase === 'result');
   },
   async _pollFriend() {
     const rows = await roomSync.poll(this.room);
@@ -629,11 +724,14 @@ function install(TableScene) {
       return;
     }
 
-    // 权威端：把云端在线真人行同步到引擎 isHuman/name
+    // 权威端：按自身行同步房间座位 / 映射（0.8.6 房主可站起换座）
+    this._syncHostSeat(rows, now);
+    // 把云端在线真人行同步到引擎 isHuman/name
     // （snapshot 只给真人下发底牌；AI 调度不碰真人座位）
     // 0.8.4 接管端本地座位 ≠ 房间座位，行上的 seat 要经 _roomSeatToLocal 转换。
-    const humanSeats = { 0: true };
-    const names = { 0: this._myName() };
+    const selfSeated = this.myRoomSeat >= 0;
+    const humanSeats = selfSeated ? { 0: true } : {};
+    const names = selfSeated ? { 0: this._myName() } : {};
     const seatRows = {};      // 本地座位 → 在线真人行（带入筹码 stack / 名字来源）
     rows.forEach(row => {
       const s = Number(row.seat);
@@ -657,9 +755,29 @@ function install(TableScene) {
           if (human) p.style = { aggro: 0.4, tight: 0.4 };
         }
         if (human && names[p.seat]) p.name = names[p.seat];
-        // 空位同步：真人走了 / 房主撤掉机器人 → 重新置 sittingOut（下一手起不发牌）；
-        // 我自己的 sittingOut 由站起/坐下控制，这里不碰。
-        if (p.seat === 0) return;
+        // 我自己的在座态按权威端房间座位同步（0.8.6 站起 / 回桌入座）
+        if (p.seat === 0) {
+          if (!selfSeated) {
+            if (!p.sittingOut) p.sittingOut = true;
+            p.pendingJoin = false;
+          } else if (p.sittingOut) {
+            const myRow = rows.find(r => this.myUid && r.owner_id === this.myUid);
+            const b = myRow && Number(myRow.stack) > 0 ? Number(myRow.stack) : this.buyIn;
+            p.stack = b;
+            p.buyIn = b;
+            // 对局中回桌：保持 sittingOut + pendingJoin，由 startHand 按盲位规则决定
+            // 哪一手转正（与 0.8.5 其他真人中途入座同口径，不能直接插进当前手牌）；
+            // 等待室回桌：直接视为在座。
+            if (!midGame && b > 0) {
+              p.sittingOut = false;
+              p.pendingJoin = false;
+            } else if (!p.pendingJoin) {
+              p.pendingJoin = true;
+            }
+          }
+          return;
+        }
+        // 空位同步：真人走了 / 房主撤掉机器人 → 重新置 sittingOut（下一手起不发牌）
         const want = !active[p.seat];
         if (want) {
           // 离开座位/离线/撤机器人：中途站起由引擎 advance 按弃牌处理；未入座的取消排队
@@ -767,7 +885,8 @@ function install(TableScene) {
       // 等待室：机器人座位来自本地 _waitState（与 _buildWaitSeats 同源），真人身位
       // 由 buildWaitLayout 合并；readySeats 合并到 waitSeats 供渲染层标「已准备」。
       // 接管端把机器人本地座位反映射成房间座位后再广播/合并。
-      const wst = this._hostWaitState(this._waitState());
+      // _waitState 已输出房间座位号（0.8.6），不再二次反映射。
+      const wst = this._waitState();
       // roomEndAt 入等待室指纹：限时到点变化（建房时设的时长）也让好友端同步。
       const wfp = wst.seats.map(s => s.seat + ':' + s.name).join('|') + '#' + wst.maxSeats + '#' + wst.bots + '#' + (this.roomEndAt || 0);
       if (this._lastWaitFp !== wfp) {
@@ -793,9 +912,9 @@ function install(TableScene) {
   },
   /**
    * 房间座位号 → 权威端本地引擎座位号。
-   * 原生房主（myRoomSeat=0）建局时按房间座位号建 0..seatCount-1，两者恒等；
-   * 0.8.4 接管端本地是「我=0、其余按房间座位升序压缩」的镜像重映射，
-   * 必须走 _hostSeatMap 的 roomToLocal，否则动作会被打到错误的座位上。
+   * 权威端（原生房主或 0.8.4 接管端）本地永远是「我=0、其余按房间座位升序」，
+   * 0.8.6 起原生房主也允许换座，故两者都必须走 _hostSeatMap 的 roomToLocal，
+   * 否则动作会被打到错误的座位上。
    * 不可按「真人行数量」另算一套，否则有机器人占座时与 loadSnapshot 分叉。
    */
   _roomSeatToLocal(roomSeat) {

@@ -72,10 +72,12 @@
 
 34. **好友房换座 + 牌局中途入座与盲位规则（0.8.5）**：用户口径「好友输入房号进入后可点空位坐下，也可站起换到任意空位；新入房者可观望、也可选空位坐下并选择带入筹码，坐下后等下一局加入，若是庄位直接跳庄，若会影响大小盲位（如下家重复烧盲）则再等下一局」。
 ① 服务端 `poker_take_seat`（`cloudfunctions/pokerApi` + `migrations/007-seat-takeover.sql` 等价契约）：`p_seat=-1` 站起、`>=0` 入座，确定性座位锁 `seatLockId(roomNo, seat)` 事务 CAS；`p_buyin` 为带入筹码（SNG 固定 2000；现金房 500..50000 整数，落库 seat 行 `stack`，缺省回落行内 stack/1000）；阶段闸门：waiting 自由换座，playing **仅未入座的观战者**可坐下（已参战 = 快照该座未 `sittingOut`，换座/站起返回 `room_playing`；新入座返回 `pending:true`），ended 返回 `room_ended`；机器人位 waiting 看广播 `seats.kind='bot'`、playing 看快照「非真人且未 sittingOut」；权威端 `host_fixed`。
-② 客户端：`roomSync.takeSeat(roomNo, seat, buyin)`；`_enterFriend` 不再自动选座（好友默认 `seat=-1` 观战）；`pickSeat(seat)` 现金房弹带入选择层（1000/2000/5000，命中 tag `seat:buy:*` / `seat:cancel`，`cancelPickSeat`），SNG 直接按固定 2000 入座不弹层；`takeSeat` 在 waiting 或 `_spectating` 允许入座，已参战且非 pending 的拒绝换座/站起，`pendingJoin` 阶段（坐下了但等下一手/避开小盲）仍可换座/站起；观战态在 playing 分支用快照机器人位合成 hostState 刷新 `waitSeats`，座位网格空位可点，准备按钮禁用。
+② 客户端（`host_fixed` 已被 0.8.6 规则 35 推翻，权威端同样可站起/换座）：`roomSync.takeSeat(roomNo, seat, buyin)`；`_enterFriend` 不再自动选座（好友默认 `seat=-1` 观战）；`pickSeat(seat)` 现金房弹带入选择层（1000/2000/5000，命中 tag `seat:buy:*` / `seat:cancel`，`cancelPickSeat`），SNG 直接按固定 2000 入座不弹层；`takeSeat` 在 waiting 或 `_spectating` 允许入座，已参战且非 pending 的拒绝换座/站起，`pendingJoin` 阶段（坐下了但等下一手/避开小盲）仍可换座/站起；观战态在 playing 分支用快照机器人位合成 hostState 刷新 `waitSeats`，座位网格空位可点，准备按钮禁用。
 ③ 权威端 `_pollFriend`：看到「在座但 sittingOut 的在线真人」**不能立即清 sittingOut 插入进行中的一手**（引擎会把他当成仍在手的玩家，牌局会卡住），要置 `pendingJoin=true`、保持 `sittingOut=true`，并按行 `stack` 写 `p.stack/p.buyIn`；`_buildGame` / `startFriendGame` / `restart` 按人带入（`stacks` 数组，各人 buyIn 可不同），`buyIn` 随快照/镜像往返；`_buildSummaryBySeat` 的 spent 用各人 `p.buyIn`；广播指纹纳入 `pendingJoin/isHuman/name/buyIn`。
 ④ 引擎 `startHand` 入座裁决（`core/` 与 `logic/core/` 双副本）：候选 = 在座者 + `pendingJoin` 且 sittingOut 有筹码者；① 轮流到庄位 → **跳庄**（按钮越过他，本手照常发牌、不交盲、原盲位/庄位完全不变）；② 落**小盲位** → 会顶掉上手 BB（下家）导致连坐两次大盲（重复烧盲）→ 本手不入座，保留 sittingOut/pendingJoin 等下一手；③ 落**大盲位** → 标准补大盲入座（自己交 BB），可在下一手直接入座；其余位置直接入座。冲突剔除后凑不够两人则放行（防「只剩 1 人 + 新人」永远不足 2 人死锁）。`snapshot` / `loadSnapshot` / `createGame` 携带 `pendingJoin/buyIn`。渲染：待入座者显示「待入座」标签，本人观战入座后居中提示「已入座 · 等待下一手入座」；观战副标题显示「观战中」。
 ⑤ 回归：`tests/test-core.js` 入座裁决 5 组场景（引擎 445 项）；`tests/test-room-sync.js` F/G 段（225 项：换座 CAS、带入弹层三档/取消/SNG 固定、对局中观战入座、权威端 pendingJoin、小盲位等一手 → 下一手跳庄转正、镜像端转正拿牌、静态接线守卫）。
+
+35. **房主也可站起、回桌选任意空位（0.8.6）**：用户口径「玩家站起后，再次回到牌桌，可以选择任意空位坐下，包括房主」——0.8.5 的 `host_fixed` 把所有玩家之外的最关键角色排除在外（房主想换座或让好友坐自己的位置时都被拒）。① 权威身份绑定 `host_uid` 而非座位号：`rpcTakeSeat`（云函数 + `migrations/007` PG 契约）与客户端 `takeSeat/pickSeat/seatClickable`、渲染 `canStand` 全部移除 `host_fixed` / `!scene.host`；房主与好友同样受「waiting 自由换座、playing 已参战禁止换座/站起、观战者可入座并 pendingJoin」约束。② 权威端本地引擎仍「我=本地 0」，故 `_enterFriend` 按云端已有行恢复房主座位（不再强写 0 抢座），`_hostSeatMap` 在原生房主与接管端统一生效；`host-mirror.js` 新增 `buildFullSeatMap / rebindHostSeat / rebindEmptyAnchor`——换座只交换「本地 0 的房间锚位」与「目标空房间座位」所属的本地座位，**在局真人与机器人的本地↔房间映射完全不变**，不会挤动底牌/筹码/名次；房主观战中锚位被别人占走时自动换绑到最小空房间座位（`_syncHostSeat`）。③ `_waitState`/`_buildWaitSeats` 直接输出房间座位号（不再二次 `_hostWaitState`），`startFriendGame`/`_activeSeats`/真人行同步/结算反映射统一按本地↔房间映射；房主对局中从观战回桌保持 `sittingOut + pendingJoin`，下一轮 poll 不得误清 `sittingOut` 插进当前手牌；`_spectating` 用于房主观战态提示。④ 回归：`tests/test-room-sync.js` H 段（272 项：映射纯函数双射、好友坐房主原位、房主换座/换回原位、开局广播与镜像、对局中观战回桌 pendingJoin、渲染命中区与静态守卫）。⚠️ 改了 `pokerApi`，发布前先部署云函数再 `npm run upload`。
 
 ## 常用命令
 
@@ -88,7 +90,7 @@ npm run test:highlights  # 高光判定（highlights 20 项）
 npm run preview:table    # 渲染 17 张牌桌预览图到 docs/ui-preview/（真机前先肉眼验布局）
 node scripts/preview-hand-chart.js   # 起手牌热力表预览（SELECT=72o 可指定选中牌）
 node scripts/preview-review-check.js  # 复盘决策体检预览
-npm run pack             # 生成 dist/game-theory-minigame-0.8.5.zip（主包上限 4MB）
+npm run pack             # 生成 dist/game-theory-minigame-0.8.6.zip（主包上限 4MB）
 npm run upload           # miniprogram-ci 上传体验版（需先 npm install 安装依赖）
 npm run preview          # 仅生成预览包
 ```

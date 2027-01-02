@@ -15,7 +15,8 @@
 --   允许阶段：waiting 自由换座；playing 仅**未入座者/观战者**可坐下（下局入座）；
 --             already in game（快照该座未 sittingOut）换座/站起 → room_playing
 --             ended → room_ended
---   权威端（COALESCE(host_uid, owner_id)）座位固定，返回 host_fixed
+--   0.8.6：权威端（COALESCE(host_uid, owner_id)）同样可站起 / 换任意空位，权威绑定 uid
+--          而非座位号；本地引擎「我=本地 0」与房间座位的映射由权威端 rebindHostSeat 维护
 --   机器人占位：waiting 看广播 seats.kind='bot'；playing 看快照里
 --               「非真人且未 sittingOut」的座位 → bot_seat
 --
@@ -67,10 +68,6 @@ BEGIN
   IF v_kind = 'ended' THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'room_ended');
   END IF;
-  IF v_uid = v_host THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'host_fixed');
-  END IF;
-
   SELECT * INTO v_mine FROM public.poker_room_seats
    WHERE room_no = p_room AND owner_id = v_uid;
   IF NOT FOUND THEN RETURN jsonb_build_object('ok', false, 'reason', 'no_row'); END IF;
@@ -156,6 +153,6 @@ $fn$;
 --  SELECT public.poker_take_seat('100001', -1);         → {"ok":true,"seat":-1}
 --  SELECT public.poker_take_seat('100001', 2, 100);     → {"ok":false,"reason":"bad_buyin"}
 --  另一个会话同时抢 3 号位 → {"ok":false,"reason":"taken","seat":3}
---  权威端调用任一换座       → {"ok":false,"reason":"host_fixed"}
+--  权威端站起再坐任意空位   → {"ok":true,"seat":n,"buyin":...,"pending":...}
 --  对局中已参战者换座       → {"ok":false,"reason":"room_playing"}
 --  对局中观战者入座         → {"ok":true,"seat":n,"buyin":...,"pending":true}

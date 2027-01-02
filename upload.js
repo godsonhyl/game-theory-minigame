@@ -21,8 +21,8 @@ const RULES = require('./scripts/pack-rules');
 const CONFIG = {
   appId: 'wxab8e179de884e6b6',
   projectPath: __dirname,
-  version: '0.8.5',
-  desc: '好友房支持点空位入座/换座与牌局中途观战入座：可选带入筹码，庄位跳庄、落小盲位顺延一手防下家重复烧盲',
+  version: '0.8.6',
+  desc: '好友房房主也可站起并回桌选任意空位（含原房主位），好友可坐房主空出的座位，权威与牌局无缝续打',
   // 机器人编号 1~30，用于并发上传隔离（同一机器人不可并发）
   robot: 1
 };

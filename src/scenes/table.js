@@ -336,11 +336,12 @@ class TableScene extends Scene {
   }
 
   /**
-   * 好友房「在座」座位表：我 + 真人座位 + 房主加进来的机器人（占座位 1..bots）。
-   * 空房默认 bots=0，所以只有真正入座的人参与发牌。
+   * 好友房「在座」座位表：我（仅在座时）+ 真人座位 + 房主加进来的机器人（本地 1..bots）。
+   * 空房默认 bots=0，所以只有真正入座的人参与发牌。0.8.6 房主站起时本地 0 号位也置空。
    */
   _activeSeats(humanSeats) {
-    const out = { 0: true };
+    const out = {};
+    if (this.mode !== 'friend' || this.myRoomSeat >= 0) out[0] = true;
     const hs = humanSeats || {};
     Object.keys(hs).forEach(k => { if (hs[k] && Number(k) < this.seatCount) out[Number(k)] = true; });
     for (let i = 1; i <= this.bots && i < this.seatCount; i++) out[i] = true;
@@ -404,23 +405,29 @@ class TableScene extends Scene {
     // 开局前按云端在线行刷新真人座位表：好友刚入座、首帧 _pollFriend 还没落地时
     // 直接 _buildGame 会把好友标成 sittingOut → 引擎报「不足 2 名玩家」，好友房
     // SNG 下更会误触发终局名次结算。这里以在线行作为权威，不带本地猜测。
-    const humanSeats = { 0: true };
-    const names = { 0: this._myName() };
-    // 0.8.5：按人带入筹码——在座真人各自行上的 stack 作为其初始筹码（未指定回落默认买入）
-    const stacks = [{ seat: 0, stack: this.buyIn, name: this._myName() }];
-    const pushStack = (seat, stack) => {
-      if (stacks.some(x => x.seat === seat)) return;
-      stacks.push({ seat, stack: Number(stack) > 0 ? Number(stack) : this.buyIn });
+    // 0.8.6：权威端房间座位 ≠ 本地座位，统一由 _roomSeatToLocal 换算后建局。
+    const humanSeats = {};
+    const names = {};
+    const stacks = [];
+    const addReal = (roomSeat, stack, name) => {
+      if (roomSeat < 0 || roomSeat >= this.seatCount) return;
+      const local = this._roomSeatToLocal(roomSeat);
+      if (local < 0) return;
+      humanSeats[local] = true;
+      if (name) names[local] = name;
+      if (!stacks.some(x => x.seat === local)) {
+        stacks.push({ seat: local, stack: Number(stack) > 0 ? Number(stack) : this.buyIn, name });
+      }
     };
+    if (this.myRoomSeat >= 0) addReal(this.myRoomSeat, this.buyIn, this._myName());
     try {
       const rows = await roomSync.poll(this.room);
       const now = Date.now();
       (rows || []).forEach(row => {
         const s = Number(row.seat);
-        if (s > 0 && s < this.seatCount && roomSync.isOnline(row, now)) {
-          humanSeats[s] = true;
-          names[s] = row.name || ('好友' + s);
-          pushStack(s, row.stack);
+        if (s >= 0 && s < this.seatCount && roomSync.isOnline(row, now) &&
+            !(this.myUid && row.owner_id === this.myUid && s === this.myRoomSeat)) {
+          addReal(s, row.stack, row.name || ('好友' + s));
         }
       });
     } catch (e) { /* 云端不可用时退回 waitSeats 计数 */ }
@@ -429,10 +436,8 @@ class TableScene extends Scene {
     // ——startHand 报人数不足，普通玩法直接判本桌结束，SNG 则退回等待室白折腾一趟。
     (this.waitSeats || []).forEach(row => {
       const s = Number(row && row.seat);
-      if (s > 0 && s < this.seatCount && row.occupied !== false && !row.empty && !row.isBot) {
-        humanSeats[s] = true;
-        if (!names[s]) names[s] = row.name || ('好友' + s);
-        pushStack(s, row.stack);
+      if (s >= 0 && s < this.seatCount && row.occupied !== false && !row.empty && !row.isBot) {
+        addReal(s, row.stack, row.name || ('好友' + s));
       }
     });
     const occupied = this._occupiedCount(humanSeats, this.bots, this.seatCount);

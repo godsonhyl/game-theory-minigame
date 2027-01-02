@@ -505,10 +505,10 @@ async function rpcHandoverHost(uid, p) {
  * 0.8.5 好友房换座（用户反馈「输入房号进入后可以点空位坐下，也能站起换到任意空位」）。
  *
  * 语义：p_seat = 目标房间座位号，-1 表示站起（回到观战，不删行、不算离房）。
- * 只允许在**等待室**换座：权威行 state.kind 为 playing/ended 时拒绝（牌局进行中
- * 换座会让引擎座位、筹码、SNG 名次与快照全部错位）。权威端（房主/迁移后的接管者）
- * 座位固定——其本地引擎以「我=本地 0 号位」建局并通过房间座位号广播，换座会破坏
- * 反映射与广播口径；普通真人可坐任意空位（含 0 号位，房主离场迁移后 0 号位会空出）。
+ * 0.8.6：权威端（房主/迁移后的接管者）同样可以站起并重新坐到任意空位——
+ * 权威身份绑定 host_uid 而非座位号，其本地引擎仍以「我=本地 0 号位」建局，
+ * 换座只把本地 0 锚定的空房间座位换到新空位，不影响其他在局玩家的座位映射。
+ * 已在本手牌局里实质在座者禁止换座/站起；观战者可对局中入座（下一手按盲位规则转正）。
  *
  * 并发正确性（两人同时点同一空位）：事务内不支持 .where()，故用确定性座位锁文档
  * seatLockId(roomNo, seat) 做 CAS；事务外先按在线真人行/机器人广播位预查一遍，
@@ -538,7 +538,6 @@ async function rpcTakeSeat(uid, p) {
   // 但已在本手牌局里的在座玩家不能换座（引擎座位/筹码/SNG 名次会错位）；
   // 已结算（ended）的房间不再接受入座。
   if (kind === 'ended') return { ok: false, reason: 'room_ended' };
-  if (uid === hostUid) return { ok: false, reason: 'host_fixed' };
   const mine = seats.filter(r => r.owner_id === uid)[0];
   if (!mine) return { ok: false, reason: 'no_row' };
   const oldSeat = Number(mine.seat);

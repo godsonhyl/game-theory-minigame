@@ -239,7 +239,6 @@ const fakeCloud = {
         const st = (seats.filter(r => r.owner_id === hostUid)[0] || {}).state;
         const kind = st && st.kind;
         if (kind === 'ended') return reply({ ok: false, reason: 'room_ended' });
-        if (currentUid === hostUid) return reply({ ok: false, reason: 'host_fixed' });
         const mine = seats.filter(r => r.owner_id === currentUid)[0];
         if (!mine) return reply({ ok: false, reason: 'no_row' });
         const old = Number(mine.seat);
@@ -995,8 +994,12 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     eq(seatRows().filter(r => r.owner_id === 'uid_f1')[0].seat, 1, 'F 换座后云端行 seat 已更新');
     eq(seatRows().filter(r => Number(r.seat) === 2).length, 0, 'F 换座后旧座位释放');
     currentUid = 'uid_fhost';
-    await h.takeSeat(1);
-    eq(seatRows().filter(r => r.owner_id === 'uid_fhost')[0].seat, 0, 'F 权威端座位固定（host_fixed）');
+    await h.takeSeat(2);     // 0.8.6：房主也能换到任意空位
+    eq(seatRows().filter(r => r.owner_id === 'uid_fhost')[0].seat, 2, 'F 房主可换到 2 号空位');
+    eq(h.myRoomSeat, 2, 'F 房主换座后 myRoomSeat 同步');
+    eq(h._hostSeatMap.localToRoom[0], 2, 'F 房主换座后本地 0 锚到房间 2 号位');
+    await h.takeSeat(0);
+    eq(seatRows().filter(r => r.owner_id === 'uid_fhost')[0].seat, 0, 'F 房主可再换回 0 号空位');
     currentUid = 'uid_f1';
     await a.standUp();
     eq(a.myRoomSeat, -1, 'F 站起回到观战');
@@ -1312,6 +1315,209 @@ eq(roomSync.readySeats([mkRow(1, 99999, { ready_hand: 4 })], 4, now), {}, '离�
     ok(/p_buyin/.test(mig007) && /room_ended/.test(mig007), 'G 接线：007 迁移与云函数带入/入座契约同步');
 
     h.onExit(); a.onExit(); b.onExit(); c.onExit();
+  }
+
+  /* ============================================================
+   * H. 房主站起后可回桌选任意空位（含房主原位）0.8.6
+   * ============================================================ */
+  {
+    /* ---- host-mirror 纯函数：全座位映射与换座锚点重绑 ---- */
+    const hostMirror = require(path.join(MP, 'utils', 'host-mirror'));
+    const m0 = hostMirror.buildFullSeatMap(2, 4);
+    eq([m0.localToRoom[0], m0.localToRoom[1], m0.localToRoom[2], m0.localToRoom[3]], [2, 0, 1, 3],
+      'H 全座位映射：本地 0 = 房主房间 2 号位，其余升序');
+    eq(hostMirror.toLocalSeat(0, m0), 1, 'H 全座位映射：房间 0 → 本地 1');
+    const m1 = hostMirror.rebindHostSeat(m0, 1);
+    eq([m1.localToRoom[0], m1.roomToLocal[0], m1.roomToLocal[2], m1.roomToLocal[3]], [1, 1, 2, 3],
+      'H 换座重绑：本地 0 改锚房间 1，原房间 1 的本地座位改锚房间 2');
+    ok([0, 1, 2, 3].every(s => m1.roomToLocal[m1.localToRoom[s]] === s),
+      'H 换座重绑：仍是双射，无丢座位');
+    const m2 = hostMirror.rebindEmptyAnchor(m0, [2, 3], 4);
+    eq(m2.localToRoom[0], 0, 'H 空锚重绑：本地 0 锚位被占后换到最小空房间 0');
+    eq(m2.roomToLocal[2], 1, 'H 空锚重绑：占走房间 2 的玩家改锚到本地 1，在局映射不丢');
+    const snap = { players: [{ seat: 0, stack: 100 }, { seat: 1, stack: 200 }, { seat: 2, stack: 300 }], actionSeat: 0 };
+    const rsnap = hostMirror.toRoomSnapshot(snap, m0);
+    eq(rsnap.players.map(p => [p.seat, p.stack]), [[2, 100], [0, 200], [1, 300]],
+      'H 反映射：换座房主广播快照按新座位映射输出');
+    eq(rsnap.actionSeat, 2, 'H 反映射：actionSeat 同步映射到房主新房间座位');
+
+    /* ---- 端到端：房主站起 → 好友坐房主原位 → 房主回桌选空位 → 开局 ---- */
+    const ROOM = '700907';
+    const toastLog = [];
+    const makeRouter5 = () => ({
+      _manager: { input: { _sceneBack: () => {}, addHit: () => {}, resetHits: () => {} } },
+      app: { globalData: { ready: true, user: { id: currentUid }, profile: null } },
+      toast: m => toastLog.push(String(m)), confirm: async () => true,
+      back: () => true, reLaunch: () => {}, push: () => {}, setClipboard: () => {}
+    });
+    store.poker_rooms.push({
+      id: 9301, room_no: ROOM, owner_id: 'uid_hhost', host_uid: 'uid_hhost',
+      max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+    });
+    const { auth } = require(path.join(MP, 'utils', 'auth'));
+    const { TableScene } = require(path.join(__dirname, '..', 'src', 'scenes', 'table'));
+    auth.findRoom = async no => (store.poker_rooms.filter(r => r.room_no === no)[0] || null);
+    auth.getSession = async () => ({ user: { id: currentUid } });
+    auth.myName = () => ({ uid_hhost: '房主', uid_ha1: '好友甲', uid_ha2: '好友乙' })[currentUid] || '玩家';
+    auth.saveRecord = async () => ({ ok: true });
+    const rowOf = uid => store.poker_room_seats.filter(r => r.room_no === ROOM && r.owner_id === uid)[0];
+
+    currentUid = 'uid_hhost';
+    const h = new TableScene(makeRouter5());
+    h.onEnter({ mode: 'friend', room: ROOM, max: 4 });
+    await flush();
+    currentUid = 'uid_ha1';
+    const a = new TableScene(makeRouter5());
+    a.onEnter({ mode: 'friend', room: ROOM, max: 4 });
+    await flush();
+    currentUid = 'uid_ha2';
+    const b = new TableScene(makeRouter5());
+    b.onEnter({ mode: 'friend', room: ROOM, max: 4 });
+    await flush(12);
+    eq([h.myRoomSeat, a.myRoomSeat, b.myRoomSeat], [0, -1, -1], 'H 前置：房主坐 0，两位好友观战');
+    ok(h.host === true && h._hostSeatMap.localToRoom[0] === 0, 'H 前置：房主权威映射已建立');
+
+    // 房主与好友均可在等待室点空位 / 站起
+    ok(h.seatClickable({ seat: 2, occupied: false }) === true, 'H 房主：等待室空位可点');
+    currentUid = 'uid_ha1'; await a.takeSeat(1);
+    currentUid = 'uid_ha2'; await b.takeSeat(2);
+    await flush(4);
+    currentUid = 'uid_hhost';
+    await h.standUp();
+    eq(rowOf('uid_hhost').seat, -1, 'H 房主站起：云端行 seat=-1，仍保留权威行');
+    eq(h.myRoomSeat, -1, 'H 房主站起：本地 myRoomSeat=-1');
+    ok(h.waitSeats.filter(s => s.isMe).length === 0, 'H 房主站起：等待室不再标「我」');
+    ok(h.seatClickable({ seat: 0, occupied: false }) === true, 'H 房主站起后可点任意空位（含原 0 号位）');
+
+    // 好友可以坐到房主空出的原位
+    currentUid = 'uid_ha1';
+    await a.takeSeat(0);
+    eq(a.myRoomSeat, 0, 'H 好友可坐到房主站起后空出的 0 号位');
+    eq(rowOf('uid_hhost').seat, -1, 'H 房主仍站起，主持权不受座位被占影响');
+    await h._pollFriend();
+    eq(h._hostSeatMap.localToRoom[0], 1, 'H 房主观战中：锚位被占自动换到最小空位（1）');
+    eq(h._roomSeatToLocal(0), h._roomSeatToLocal(0), 'H 房主观战中：好友甲房间 0 号位映射稳定');
+    ok(h._roomSeatToLocal(0) > 0, 'H 房主观战中：房间 0 号位不再映射成本地 0（不抢好友座位）');
+
+    // 房主回桌：先坐 3 号空位，再换到好友甲站起后空出的 0 号位
+    currentUid = 'uid_hhost';
+    await h.takeSeat(3);
+    eq(h.myRoomSeat, 3, 'H 房主回桌：选 3 号空位入座成功');
+    eq(h._hostSeatMap.localToRoom[0], 3, 'H 房主回桌：本地 0 锚房间 3');
+    const bLocalBefore = h._roomSeatToLocal(2);    // 好友乙房间 2 号位对应的本地座位
+    currentUid = 'uid_ha1'; await a.standUp();
+    currentUid = 'uid_hhost';
+    await h.takeSeat(0);
+    eq(h.myRoomSeat, 0, 'H 房主再换座：坐回空出的 0 号位');
+    eq(h._hostSeatMap.localToRoom[0], 0, 'H 房主换回 0：本地 0 锚房间 0');
+    eq(h._roomSeatToLocal(2), bLocalBefore, 'H 房主换回 0：在局好友乙的本地座位不被挤动');
+
+    // 开局校验广播与镜像口径
+    await h._pollFriend();
+    await h.startFriendGame();
+    await h._pollFriend();
+    const pub = () => rowOf('uid_hhost').state;
+    ok(pub() && pub().kind === 'playing' && Array.isArray(pub().snapshot.players),
+      'H 开局：房主广播 playing 快照');
+    const hs = pub().snapshot.players.filter(p => p.isHuman);
+    eq(hs.map(p => p.seat).sort(), [0, 2], 'H 开局：广播里的真人是房主(0)与好友乙(2)');
+    ok(hs.every(p => !p.sittingOut), 'H 开局：广播里两位真人均在座（房主换座后未变空位）');
+    currentUid = 'uid_ha2';
+    await b._pollFriend();
+    ok(b.game && b.game.players.filter(p => p.isHuman).length === 2,
+      'H 开局：好友乙镜像里有两位真人且未错位');
+    ok(b.game.players.some(p => p.seat === 0 && p.name === '好友乙') &&
+      b.game.players.some(p => p.name === '房主' && p.isHuman && !p.sittingOut),
+      'H 开局：好友乙镜像本地 0 是自己，房主按换座后的房间 0 号位正确落座');
+    if (pub().legal) eq(pub().legal.seat, hostMirror.toRoomSeat(h.game.actionSeat, h._hostSeatMap),
+      'H 开局：广播 legal.seat 按房主换座映射输出');
+
+    /* ---- H2：房主对局中从观战回桌 → 待入座，不直接插入当前手牌 ---- */
+    {
+      const ROOM2 = '700908';
+      store.poker_rooms.push({
+        id: 9302, room_no: ROOM2, owner_id: 'uid_hhost', host_uid: 'uid_hhost',
+        max_players: 4, duration_min: 30, created_at: iso(Date.now()), status: 'active'
+      });
+      currentUid = 'uid_hhost';
+      const h2 = new TableScene(makeRouter5());
+      h2.onEnter({ mode: 'friend', room: ROOM2, max: 4 });
+      await flush();
+      await h2.addBot();
+      await h2.addBot();
+      await h2._pollFriend();
+      await h2.standUp();
+      const hostRow2 = () => store.poker_room_seats.filter(r => r.room_no === ROOM2 && r.owner_id === 'uid_hhost')[0];
+      eq(hostRow2().seat, -1, 'H2 房主在等待室站起');
+      await h2.startFriendGame();
+      await h2._pollFriend();
+      ok(h2.phase === 'playing' && h2.myRoomSeat === -1 && h2._spectating === true,
+        'H2 房主观战：牌局由两个机器人进行，房主仍主持广播');
+      await h2.takeSeat(3, 1000);
+      eq(h2.myRoomSeat, 3, 'H2 房主对局中点 3 号空位入座');
+      ok(h2.game.players[0].sittingOut === true && h2.game.players[0].pendingJoin === true,
+        'H2 房主对局中入座：保持 sittingOut + pendingJoin，等下一手按盲位规则转正');
+      await h2._pollFriend();
+      ok(h2.game.players[0].sittingOut === true && h2.game.players[0].pendingJoin === true,
+        'H2 下一轮 poll 不误把房主插入当前手牌');
+      const snapH2 = store.poker_room_seats.filter(r => r.room_no === ROOM2 && r.owner_id === 'uid_hhost')[0].state;
+      const pH2 = snapH2.snapshot.players.filter(p => p.seat === 3)[0];
+      ok(pH2 && pH2.sittingOut === true && pH2.pendingJoin === true && pH2.isHuman === true,
+        'H2 广播：房主新座位 3 标为待入座真人');
+      await h2.standUp();
+      eq(h2.myRoomSeat, -1, 'H2 待入座的房主仍可站起');
+      h2.onExit();
+    }
+
+    /* ---- 渲染层：房主自己可站起、空位可入座 ---- */
+    const captured = [];
+    const fakeHit = { resetHits() {}, addHit: (x, y, w, hh, fn, o) => captured.push({ fn, o }) };
+    const gStub = new Proxy({}, {
+      get: (t, k) => {
+        if (k === 'canvas') return { width: 750, height: 1334 };
+        if (k === 'measureText') return s => ({ width: String(s).length * 8 });
+        if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+        return () => {};
+      },
+      set: () => true
+    });
+    const { renderTable } = require(path.join(__dirname, '..', 'src', 'ui', 'table-render'));
+    const hostUi = Object.assign(Object.create(TableScene.prototype), {
+      router: { _manager: { input: fakeHit }, toast: () => {}, setClipboard: () => {} },
+      phase: 'waiting', mode: 'friend', room: ROOM, seatCount: 4, host: true,
+      myRoomSeat: 0, ready: false, bots: 0, sngMode: false, fourColor: true,
+      _spectating: false, roomEndAt: 0, blindSec: 180, level: 'advanced',
+      seatModal: null,
+      waitSeats: [
+        { seat: 0, name: '房主', isMe: true, isBot: false, occupied: true, ready: true, isHost: true },
+        { seat: 1, name: '', isMe: false, isBot: false, occupied: false, empty: true },
+        { seat: 2, name: '好友乙', isMe: false, isBot: false, occupied: true, ready: true },
+        { seat: 3, name: '', isMe: false, isBot: false, occupied: false, empty: true }
+      ]
+    });
+    renderTable(gStub, fakeHit, hostUi);
+    const tags = captured.map(x => x.o && x.o.tag).filter(Boolean);
+    ok(tags.indexOf('wait:stand') >= 0, 'H 渲染：房主自己可点站起');
+    ok(tags.indexOf('wait:seat:1') >= 0 && tags.indexOf('wait:seat:3') >= 0,
+      'H 渲染：房主可点任意空位换座');
+
+    /* ---- 静态接线守卫 ---- */
+    const fs = require('fs');
+    const root = path.join(__dirname, '..');
+    const cloudSrc = fs.readFileSync(path.join(root, 'cloudfunctions', 'pokerApi', 'index.js'), 'utf8');
+    const fsyncSrc = fs.readFileSync(path.join(root, 'src', 'scenes', 'table-friend-sync.js'), 'utf8');
+    const renderSrc = fs.readFileSync(path.join(root, 'src', 'ui', 'table-render.js'), 'utf8');
+    const mig007 = fs.readFileSync(path.join(root, 'migrations', '007-seat-takeover.sql'), 'utf8');
+    ok(cloudSrc.indexOf('host_fixed') < 0 && /v_host|hostUid/.test(cloudSrc),
+      'H 接线：服务端不再拒绝权威端换座，权威仍按 host_uid 定位');
+    ok(/rebindHostSeat|rebindEmptyAnchor/.test(fsyncSrc) && /_syncHostSeat/.test(fsyncSrc),
+      'H 接线：权威端换座同步映射与空锚重绑');
+    ok(!/host_fixed/.test(renderSrc) && !/&& !scene\.host/.test(renderSrc),
+      'H 接线：渲染层不再排除房主换座/站起');
+    ok(mig007.indexOf('host_fixed') < 0 && /0\.8\.6/.test(mig007),
+      'H 接线：007 迁移契约同步放开权威端换座');
+
+    h.onExit(); a.onExit(); b.onExit();
   }
 
   /* ---------- 输出 ---------- */

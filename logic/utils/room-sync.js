@@ -183,7 +183,8 @@ async function handoverHost(roomNo) {
  * 好友房换座 / 中途入座（0.8.5）。
  * seat=-1 站起观战；seat>=0 坐到该空位；buyin 为带入筹码（SNG 服务端固定 2000，
  * 现金房 500..50000，缺省回落行内 stack）。
- * 服务端事务化 CAS 校验占位/机器人位/对局阶段/权威端固定座位，并写回 stack 列；
+ * 服务端事务化 CAS 校验占位/机器人位/对局阶段，并写回 stack 列；0.8.6 起权威端
+ * （房主/接管者）同样可站起并选任意空位，权威身份按 host_uid 而非座位号判定；
  * 返回 { ok, seat, buyin?, pending?, reason? }；客户端不得直接写自己的 seat 列绕过校验。
  * 对局中（playing）只接受尚未入座的观战者入座（返回 pending:true，下一手入座）。
  */

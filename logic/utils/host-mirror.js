@@ -37,6 +37,55 @@ function buildSeatMap(snap, myRoomSeat) {
   return { roomToLocal, localToRoom };
 }
 
+/**
+ * 全房间座位 0..seatCount-1 的本地↔房间映射：本地 0 = myRoomSeat，其余按房间座位升序。
+ * 0.8.6 起原生房主（以及迁移后的权威端）也可以站起 / 换到任意空位，故其本地引擎
+ * （「我=本地 0」）与房间座位号不再恒等，统一走与 loadSnapshot 同构的映射。
+ */
+function buildFullSeatMap(myRoomSeat, seatCount) {
+  const players = [];
+  for (let s = 0; s < Number(seatCount); s++) players.push({ seat: s });
+  return buildSeatMap({ players }, myRoomSeat);
+}
+
+/**
+ * 权威端换座：把「我」（本地 0）锚定的房间座位改绑到 newRoomSeat。
+ * 仅交换本地 0 与 newRoomSeat 当前所属的本地座位，其他玩家的本地↔房间关系不变；
+ * 前提 newRoomSeat 当前是空位（服务端 poker_take_seat 已用座位锁 CAS 保证），
+ * 所以不会挤动在局玩家的座位、筹码或底牌。
+ */
+function rebindHostSeat(map, newRoomSeat) {
+  if (!map || !map.localToRoom || !map.roomToLocal) return map;
+  const want = Number(newRoomSeat);
+  const l2 = toLocalSeat(want, map);
+  if (l2 < 0 || l2 === 0) return map;
+  const old = map.localToRoom[0];
+  const localToRoom = Object.assign({}, map.localToRoom);
+  localToRoom[0] = want;
+  localToRoom[l2] = old;
+  const roomToLocal = {};
+  Object.keys(localToRoom).forEach(k => { roomToLocal[localToRoom[k]] = Number(k); });
+  return { roomToLocal, localToRoom };
+}
+
+/**
+ * 权威端站起观战期间：本地 0 锚定的房间座位若被别的在线真人/机器人占走，
+ * 把它与另一个空房间座位交换，保证本地 0 永远锚在空位上、在局玩家映射不变。
+ */
+function rebindEmptyAnchor(map, occupiedRoomSeats, seatCount) {
+  if (!map || !map.localToRoom) return map;
+  const occ = {};
+  (occupiedRoomSeats || []).forEach(s => { occ[Number(s)] = true; });
+  const anchor = map.localToRoom[0];
+  if (!occ[anchor]) return map;
+  for (let s = 0; s < Number(seatCount); s++) {
+    if (occ[s]) continue;
+    const l = toLocalSeat(s, map);
+    if (l > 0) return rebindHostSeat(map, s);
+  }
+  return map;
+}
+
 function toRoomSeat(seat, map) {
   if (seat === undefined || seat === null || seat < 0) return -1;
   const m = map && map.localToRoom;
@@ -152,7 +201,8 @@ function toRoomWaitState(wst, map) {
 }
 
 module.exports = {
-  buildSeatMap, toRoomSeat, toLocalSeat, toRoomLogText,
+  buildSeatMap, buildFullSeatMap, rebindHostSeat, rebindEmptyAnchor,
+  toRoomSeat, toLocalSeat, toRoomLogText,
   toRoomSnapshot, toRoomLegal, toRoomSummaryBySeat,
   toRoomSngPlaces, toLocalSngPlaces, toRoomWaitState
 };

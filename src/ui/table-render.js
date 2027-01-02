@@ -632,11 +632,19 @@ function renderWaiting(g, hit, scene) {
       W.text(g, '牌局进行中 · 观战中：点空位带入筹码入座，下一手加入', CX, y + 58, {
         size: theme.font.xs, color: C.gold, align: 'center'
       });
+    } else if (scene.host && scene.myRoomSeat < 0) {
+      W.text(g, '点任意空位可重新入座（仍主持本桌）', CX, y + 58, {
+        size: theme.font.xs, color: C.goldDim, align: 'center'
+      });
     } else if (scene.host && seated <= 1) {
       W.text(g, '空房：分享房号拉好友，或点「添加机器人」补位', CX, y + 58, {
         size: theme.font.xs, color: C.goldDim, align: 'center'
       });
-    } else if (!scene.host) {
+    } else if (scene.host) {
+      W.text(g, '点其他空位可换座 · 点自己可站起（仍主持本桌）', CX, y + 58, {
+        size: theme.font.xs, color: C.goldDim, align: 'center'
+      });
+    } else {
       W.text(g, scene.myRoomSeat >= 0 ? '点其他空位可换座 · 点自己可站起' : '点空位入座，坐下后可准备',
         CX, y + 58, { size: theme.font.xs, color: C.goldDim, align: 'center' });
     }
@@ -671,10 +679,11 @@ function renderWaiting(g, hit, scene) {
     const occupied = s.occupied !== undefined ? !!s.occupied : !s.empty;
     const ready = occupied && (s.ready || s.isMe);
     const clickable = !occupied && scene.seatClickable && scene.seatClickable(s);
-    const canStand = occupied && !!s.isMe && scene.mode === 'friend' && !scene.host
+    const canStand = occupied && !!s.isMe && scene.mode === 'friend'
       && scene.phase === 'waiting' && !scene._spectating;
     // 0.8.5：空位可点入座、点自己可站起（换座 = 直接点另一个空位）；
-    // 权威端座位固定不可点，牌局进行中观战态也不注册命中区。
+    // 0.8.6：房主同样可站起/换任意空位（主持权绑定 uid 不绑定座位）；
+    // 牌局进行中观战态不注册「站起」，只开放空位入座。
     const statusText = !occupied ? (clickable ? '点击入座' : '空位')
       : canStand ? '站起'
         : (s.isHost ? '主持' : (ready ? '已准备' : (s.isBot ? '机器人' : '等待中')));
